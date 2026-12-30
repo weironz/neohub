@@ -143,52 +143,123 @@ pub async fn run_prewarm_job(state: &HfAppState, job: &SyncJob) -> Result<u64> {
             continue;
         }
 
-        let resp = state
-            .upstream
-            .resolve_file(
-                up,
+        let sz_u64 = entry.size_bytes.max(0) as u64;
+        if entry.blob_sha256.len() == 64 && sz_u64 > state.inflight.chunk_size() {
+            use futures::StreamExt;
+            let fetcher = std::sync::Arc::new(crate::failover::FailoverChunkFetcher::new(
+                state.clone(),
+                upstreams.clone(),
                 kind,
-                &full_id,
-                &commit_oid,
-                &entry.file_path,
-                None,
-                false,
-            )
-            .await?;
-        let meta = resp.meta;
-        let etag_raw = meta
-            .linked_etag
-            .as_deref()
-            .or(meta.etag.as_deref())
-            .map(strip_quotes);
-        let expected_sha = etag_raw
-            .as_deref()
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(|s| s.to_ascii_lowercase());
-        let expected_sz = meta.linked_size.or(meta.content_length);
+                full_id.clone(),
+                commit_oid.clone(),
+                entry.file_path.clone(),
+            ));
+            let (transfer, _) = state
+                .inflight
+                .get_or_spawn(
+                    entry.blob_sha256.clone(),
+                    Some(entry.blob_sha256.clone()),
+                    sz_u64,
+                    None,
+                    state.cas.clone(),
+                    state.db.clone(),
+                    fetcher,
+                )
+                .await?;
+            let mut s = transfer.subscribe_range_stream(state.cas.clone(), None);
+            while let Some(chunk) = s.next().await {
+                chunk.map_err(|e| NeoHubError::Upstream(e.to_string()))?;
+            }
+            final_entries.push(entry.clone());
+            done_bytes += sz_u64;
+            let _ = state
+                .db
+                .sync_jobs()
+                .heartbeat(job.id, done_bytes as i64, total_bytes as i64)
+                .await;
+            continue;
+        }
 
-        let stream = resp
-            .stream
-            .ok_or_else(|| NeoHubError::Upstream("missing stream body".into()))?;
-        use futures::StreamExt;
-        let (stored_sha, stored_sz) = write_stream_verified(
-            &state.cas,
-            stream.map(|r| r.map_err(|e| e.to_string())),
-            expected_sha.as_deref(),
-            expected_sz,
-        )
-        .await?;
+        let mut last_err = None;
+        let mut downloaded = None;
+        for cand in &upstreams {
+            match state
+                .upstream
+                .resolve_file(
+                    cand,
+                    kind,
+                    &full_id,
+                    &commit_oid,
+                    &entry.file_path,
+                    None,
+                    false,
+                )
+                .await
+            {
+                Ok(resp) => {
+                    let meta = resp.meta;
+                    let etag_raw = meta
+                        .linked_etag
+                        .as_deref()
+                        .or(meta.etag.as_deref())
+                        .map(strip_quotes);
+                    let expected_sha = etag_raw
+                        .as_deref()
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(|s| s.to_ascii_lowercase());
+                    let expected_sz = meta.linked_size.or(meta.content_length);
+
+                    let Some(stream) = resp.stream else {
+                        last_err = Some(NeoHubError::Upstream("missing stream body".into()));
+                        continue;
+                    };
+                    use futures::StreamExt;
+                    match write_stream_verified(
+                        &state.cas,
+                        stream.map(|r| r.map_err(|e| e.to_string())),
+                        expected_sha.as_deref(),
+                        expected_sz,
+                    )
+                    .await
+                    {
+                        Ok((stored_sha, stored_sz)) => {
+                            downloaded = Some((
+                                cand.name.clone(),
+                                stored_sha,
+                                stored_sz,
+                                meta.content_type,
+                                etag_raw,
+                            ));
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!(upstream = %cand.name, file = %entry.file_path, error = %e, "prewarm small file fetch failed; trying next upstream");
+                    last_err = Some(e);
+                }
+            }
+        }
+        let (used_up_name, stored_sha, stored_sz, content_type, etag_raw) =
+            downloaded.ok_or_else(|| {
+                last_err.unwrap_or_else(|| {
+                    NeoHubError::Upstream(format!("all upstreams failed for {}", entry.file_path))
+                })
+            })?;
 
         state
             .db
             .blobs()
-            .mark_ready(&stored_sha, stored_sz as i64, meta.content_type.as_deref())
+            .mark_ready(&stored_sha, stored_sz as i64, content_type.as_deref())
             .await?;
 
         state
             .upstream_bytes
             .fetch_add(stored_sz, std::sync::atomic::Ordering::Relaxed);
-        metrics::counter!("neohub_upstream_fetch_bytes_total", "site" => state.config.server.site_id.clone(), "upstream" => up.name.clone(), "status" => "ok")
+        metrics::counter!("neohub_upstream_fetch_bytes_total", "site" => state.config.server.site_id.clone(), "upstream" => used_up_name, "status" => "ok")
             .increment(stored_sz);
 
         final_entries.push(NewTreeEntry {

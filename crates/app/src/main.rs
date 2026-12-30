@@ -2,6 +2,8 @@ pub mod rpc;
 pub mod ui;
 
 #[cfg(feature = "server")]
+mod admin_api;
+#[cfg(feature = "server")]
 mod metrics;
 #[cfg(feature = "server")]
 mod server;
@@ -10,8 +12,12 @@ mod server;
 mod cli {
     use anyhow::Result;
     use clap::{Parser, Subcommand};
-    use neohub_types::{NeoHubConfig, RepoKind};
+    use neohub_db::Database;
+    use neohub_storage::{run_gc_cycle, CasStore, InflightRegistry};
+    use neohub_types::{IssueTokenResponse, NeoHubConfig, RepoKind, TokenScopes};
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[derive(Parser)]
     #[command(
@@ -97,7 +103,23 @@ mod cli {
             name: String,
             #[arg(long)]
             admin: bool,
+            #[arg(long)]
+            ttl_seconds: Option<i64>,
+            /// Optional semicolon-separated scopes, e.g. "tenant-acme:read,write"
+            #[arg(long)]
+            projects: Option<String>,
         },
+    }
+
+    async fn open_db_and_cas(cfg: &NeoHubConfig) -> Result<(Database, CasStore)> {
+        let db = Database::connect_and_migrate(
+            &cfg.database.url,
+            cfg.database.max_connections,
+            cfg.database.sqlite_read_pool_size,
+        )
+        .await?;
+        let cas = CasStore::from_config(&cfg.storage)?;
+        Ok((db, cas))
     }
 
     pub async fn run() -> Result<()> {
@@ -146,8 +168,139 @@ mod cli {
                 cfg.validate()?;
                 crate::server::run_server(cfg).await?;
             }
-            _ => {
-                anyhow::bail!("subcommand will be implemented in milestones M2-M4");
+            Commands::Gc { config } => {
+                let cfg = NeoHubConfig::load(config.as_deref())?;
+                let (db, cas) = open_db_and_cas(&cfg).await?;
+                let inflight =
+                    InflightRegistry::new(cfg.storage.chunk_size_bytes, cfg.server.site_id.clone());
+                let report = run_gc_cycle(
+                    &db,
+                    &cas,
+                    &inflight,
+                    cfg.storage.gc_high_watermark_pct,
+                    cfg.storage.gc_low_watermark_pct,
+                    Duration::from_secs(cfg.gc.orphan_staging_ttl_secs),
+                )
+                .await?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+            Commands::Bundle { action } => match action {
+                BundleAction::Export {
+                    config,
+                    repo,
+                    repo_type,
+                    rev,
+                    output,
+                } => {
+                    let (ns, repo_name) = repo.split_once('/').ok_or_else(|| {
+                        anyhow::anyhow!("--repo must be in namespace/repo format")
+                    })?;
+                    let cfg = NeoHubConfig::load(config.as_deref())?;
+                    let (db, cas) = open_db_and_cas(&cfg).await?;
+                    let manifest = neohub_sync::bundle::export_bundle(
+                        &db, &cas, repo_type, ns, repo_name, &rev, &output,
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&manifest)?);
+                }
+                BundleAction::Import { config, input, pin } => {
+                    let cfg = NeoHubConfig::load(config.as_deref())?;
+                    let (db, cas) = open_db_and_cas(&cfg).await?;
+                    let manifest =
+                        neohub_sync::bundle::import_bundle(&db, &cas, &input, pin).await?;
+                    println!("{}", serde_json::to_string_pretty(&manifest)?);
+                }
+            },
+            Commands::Token { action } => match action {
+                TokenAction::Issue {
+                    config,
+                    name,
+                    admin,
+                    ttl_seconds,
+                    projects,
+                } => {
+                    let cfg = NeoHubConfig::load(config.as_deref())?;
+                    let (db, _cas) = open_db_and_cas(&cfg).await?;
+                    let mut proj_map = BTreeMap::new();
+                    if let Some(spec) = projects {
+                        for part in spec.split(';') {
+                            if let Some((ns, perms_s)) = part.trim().split_once(':') {
+                                let perms: Vec<String> = perms_s
+                                    .split(',')
+                                    .map(|p| p.trim().to_ascii_lowercase())
+                                    .filter(|p| !p.is_empty())
+                                    .collect();
+                                if !ns.trim().is_empty() && !perms.is_empty() {
+                                    proj_map.insert(ns.trim().to_string(), perms);
+                                }
+                            }
+                        }
+                    }
+                    let scopes = if admin {
+                        TokenScopes::admin()
+                    } else {
+                        TokenScopes {
+                            is_admin: false,
+                            public_proxy_read: true,
+                            global: vec![],
+                            projects: proj_map,
+                        }
+                    };
+                    let tag = if admin { "a" } else { "w" };
+                    let (plaintext, prefix, sha256) = neohub_hf_api::auth::generate_token(tag);
+                    let expires_at = ttl_seconds
+                        .filter(|&s| s > 0)
+                        .map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
+                    let rec = db
+                        .auth()
+                        .create_token(None, &name, &prefix, &sha256, &scopes, expires_at)
+                        .await?;
+                    let resp = IssueTokenResponse {
+                        id: rec.id,
+                        name: rec.name,
+                        token_prefix: rec.token_prefix,
+                        token: plaintext,
+                        expires_at: rec.expires_at,
+                        created_at: rec.created_at,
+                    };
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+            },
+            Commands::InitAdmin {
+                config,
+                username,
+                password,
+            } => {
+                let cfg = NeoHubConfig::load(config.as_deref())?;
+                let (db, _cas) = open_db_and_cas(&cfg).await?;
+                if let Some(existing) = db.auth().get_user_by_username(&username).await? {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "status": "exists",
+                            "id": existing.id,
+                            "username": existing.username
+                        }))?
+                    );
+                } else {
+                    let generated = password.is_none();
+                    let pass = password.unwrap_or_else(|| {
+                        let mut b = [0u8; 16];
+                        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut b);
+                        hex::encode(b)
+                    });
+                    let hash = neohub_hf_api::auth::hash_password(&pass)?;
+                    let user = db.auth().create_user(&username, None, &hash, true).await?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "status": "created",
+                            "id": user.id,
+                            "username": user.username,
+                            "generated_password": if generated { Some(pass) } else { None }
+                        }))?
+                    );
+                }
             }
         }
         Ok(())

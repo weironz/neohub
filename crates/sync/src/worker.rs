@@ -118,12 +118,25 @@ pub async fn dispatch_job(state: &HfAppState, job: &SyncJob) -> Result<u64> {
             .await?;
             Ok(report.evicted_bytes)
         }
-        JobType::ReplicatePull | JobType::ReplicatePush | JobType::BundleImport => {
-            // Wired in M4
-            Err(neohub_types::NeoHubError::Unprocessable(format!(
-                "job type {:?} not yet enabled",
-                job.job_type
-            )))
+        JobType::ReplicatePull => crate::replication::run_replicate_pull(state, job).await,
+        JobType::ReplicatePush => crate::replication::run_replicate_push(state, job).await,
+        JobType::BundleImport => {
+            let bp = job.payload.bundle_path.as_deref().ok_or_else(|| {
+                neohub_types::NeoHubError::BadRequest("bundle_import missing bundle_path".into())
+            })?;
+            let manifest = crate::bundle::import_bundle(
+                &state.db,
+                &state.cas,
+                std::path::Path::new(bp),
+                job.payload.pin,
+            )
+            .await?;
+            let total: u64 = manifest
+                .files
+                .iter()
+                .map(|f| f.size_bytes.max(0) as u64)
+                .sum();
+            Ok(total)
         }
     }
 }

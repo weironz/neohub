@@ -3016,11 +3016,14 @@ dependencies = [
 name = "neohub-sync"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",
  "globset",
  "hex",
+ "http",
  "metrics",
  "neohub-db",
  "neohub-hf-api",

@@ -391,67 +391,106 @@ async fn resolve_authorized(
             return Ok(resp);
         }
 
-        // Multi-chunk Singleflight + 16 MiB Chunk Bitmap stream-through path
+        // Multi-chunk Singleflight + 16 MiB Chunk Bitmap stream-through path with chunk-level failover
         if let (Some(sha), Some(total_sz)) = (expected_sha256.clone(), expected_size) {
             if total_sz > state.inflight.chunk_size() {
                 drop(upstream_resp.stream);
                 let upstream_client = state.upstream.clone();
-                let up_clone = up.clone();
+                let all_ups = upstreams.clone();
+                let db_ref = state.db.clone();
                 let full_repo_c = full_repo.to_string();
                 let rev_c = rev_name.to_string();
                 let path_c = file_path.to_string();
                 let site_id_c = state.config.server.site_id.clone();
-                let up_name_c = up.name.clone();
                 let up_bytes_c = state.upstream_bytes.clone();
                 let fetcher = std::sync::Arc::new(
                     move |start: u64, end: u64| -> neohub_storage::BoxChunkFuture {
                         let client = upstream_client.clone();
-                        let up_ref = up_clone.clone();
+                        let ups = all_ups.clone();
+                        let db = db_ref.clone();
                         let repo_ref = full_repo_c.clone();
                         let rev_ref = rev_c.clone();
                         let fp_ref = path_c.clone();
                         let site_ref = site_id_c.clone();
-                        let uname_ref = up_name_c.clone();
                         let ub_ref = up_bytes_c.clone();
                         Box::pin(async move {
                             let range_hdr = format!("bytes={start}-{end}");
-                            let resp = client
-                                .resolve_file(
-                                    &up_ref,
-                                    kind,
-                                    &repo_ref,
-                                    &rev_ref,
-                                    &fp_ref,
-                                    Some(&range_hdr),
-                                    false,
+                            let expected_len = (end - start + 1) as usize;
+                            let mut last_chunk_err = None;
+                            for cand in &ups {
+                                let resp = match client
+                                    .resolve_file(
+                                        cand,
+                                        kind,
+                                        &repo_ref,
+                                        &rev_ref,
+                                        &fp_ref,
+                                        Some(&range_hdr),
+                                        false,
+                                    )
+                                    .await
+                                {
+                                    Ok(r) => r,
+                                    Err(e) => {
+                                        warn!(upstream = %cand.name, error = %e, "chunk fetch failed; trying next upstream");
+                                        let _ = db
+                                            .upstreams()
+                                            .set_health(
+                                                cand.id,
+                                                neohub_types::UpstreamHealth::Degraded,
+                                            )
+                                            .await;
+                                        last_chunk_err = Some(e);
+                                        continue;
+                                    }
+                                };
+                                let Some(mut s) = resp.stream else {
+                                    last_chunk_err =
+                                        Some(NeoHubError::Upstream("empty chunk stream".into()));
+                                    continue;
+                                };
+                                let mut buf = bytes::BytesMut::with_capacity(expected_len);
+                                let mut read_err = None;
+                                while let Some(item) = s.next().await {
+                                    match item {
+                                        Ok(b) => buf.extend_from_slice(&b),
+                                        Err(e) => {
+                                            read_err = Some(NeoHubError::Upstream(e.to_string()));
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Some(err) = read_err {
+                                    let _ = db
+                                        .upstreams()
+                                        .set_health(cand.id, neohub_types::UpstreamHealth::Degraded)
+                                        .await;
+                                    last_chunk_err = Some(err);
+                                    continue;
+                                }
+                                let out = if resp.meta.status == StatusCode::OK
+                                    && buf.len() > expected_len
+                                {
+                                    buf.freeze().slice((start as usize)..=(end as usize))
+                                } else {
+                                    buf.freeze()
+                                };
+                                ub_ref.fetch_add(
+                                    out.len() as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                metrics::counter!(
+                                    "neohub_upstream_fetch_bytes_total",
+                                    "site" => site_ref,
+                                    "upstream" => cand.name.clone(),
+                                    "status" => "ok"
                                 )
-                                .await?;
-                            let Some(mut s) = resp.stream else {
-                                return Err(NeoHubError::Upstream("empty chunk stream".into()));
-                            };
-                            let mut buf =
-                                bytes::BytesMut::with_capacity((end - start + 1) as usize);
-                            while let Some(item) = s.next().await {
-                                let b = item.map_err(|e| NeoHubError::Upstream(e.to_string()))?;
-                                buf.extend_from_slice(&b);
+                                .increment(out.len() as u64);
+                                return Ok(out);
                             }
-                            let out = if resp.meta.status == StatusCode::OK
-                                && buf.len() > (end - start + 1) as usize
-                            {
-                                buf.freeze().slice((start as usize)..=(end as usize))
-                            } else {
-                                buf.freeze()
-                            };
-                            ub_ref
-                                .fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                            metrics::counter!(
-                                "neohub_upstream_fetch_bytes_total",
-                                "site" => site_ref,
-                                "upstream" => uname_ref,
-                                "status" => "ok"
-                            )
-                            .increment(out.len() as u64);
-                            Ok(out)
+                            Err(last_chunk_err.unwrap_or_else(|| {
+                                NeoHubError::Upstream("all upstreams failed for chunk".into())
+                            }))
                         })
                     },
                 );

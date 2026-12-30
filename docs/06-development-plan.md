@@ -20,7 +20,7 @@ flowchart LR
 | **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[x]` 已完成 |
 | **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[x]` 已完成 |
 | **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[x]` 已完成 |
-| **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 模拟三站点（`dc-east` / `dc-west` / `dc-global`）联动验收 | `[ ]` 待开发 |
+| **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 模拟三站点（`dc-east` / `dc-west` / `dc-global`）联动验收 | `[x]` 已完成 |
 
 ---
 
@@ -137,23 +137,23 @@ flowchart LR
 > 对齐设计文档：[02. 部署拓扑](02-architecture-and-tech-stack.md) · [04. 多源容灾](04-storage-and-hf-protocol.md) · [05. NeoStor 集成契约](05-neostor-integration-and-roadmap.md)
 
 #### 1. 代码模块与文件清单
-- [ ] **`crates/sync/src/failover.rs`（多上游健康探测与分块级无感切换）**：
+- [x] **`crates/sync/src/failover.rs`（多上游健康探测与分块级无感切换）**：
   - 按优先级管理多个上游源（如 `10: Peer NeoHub` → `20: ModelScope / 国内镜像` → `30: Hugging Face 官方`）；当高优源出现超时、`5xx` 或 `429` 时，自动切换至次优源继续按分块 Range 拉取，并通过 `SHA-256` 保证跨源拼接数据 100% 安全可信。
-- [ ] **`crates/sync/src/replication.rs`（跨机房 Push / Pull 增量复制）**：
+- [x] **`crates/sync/src/replication.rs`（跨机房 Push / Pull 增量复制）**：
   - 实现 `replicate_pull` 与 `replicate_push` 任务执行器：两个异地机房 `NeoHub` 实例先比对目标 Revision 的 `sha256` 清单差集，仅对缺失分片按 16 MiB 分块并发断点续传同步。
-- [ ] **`crates/sync/src/bundle.rs`（涉密/物理隔离网离线归档 CLI）**：
+- [x] **`crates/sync/src/bundle.rs`（涉密/物理隔离网离线归档 CLI）**：
   - 实现 `neohub bundle export --repo <ns/repo> --rev <rev> -o model.nhbundle` 与 `neohub bundle import model.nhbundle`，内置 `manifest.json` 完整性清单校验，支持无外网机房摆渡盘导入。
-- [ ] **`crates/app/src/admin_api.rs`（`NeoStor` 平台集成 REST API）**：
+- [x] **`crates/app/src/admin_api.rs`（`NeoStor` 平台集成 REST API）**：
   - 完整交付 `/api/v1/admin/sync-jobs`、`/api/v1/admin/repos/{ns}/{repo}/status`（含 `model_meta` 显存估算输出）、`/api/v1/admin/tokens`（短期实例级受限 Token 签发与吊销）、`/api/v1/admin/gc/run`。
-- [ ] **容器化与生产部署交付件**：
+- [x] **容器化与生产部署交付件**：
   - 多阶段瘦身 `Dockerfile`（产出静态/极简 `linux/amd64` 与 `linux/arm64` 镜像，不含编译工具链）；
   - `deploy/docker-compose/standalone-sqlite.yml`（单机边缘开箱即用模板）与 `deploy/docker-compose/ha-postgres-rustfs.yml`（IDC 生产高可用模板）；
   - `.github/workflows/release.yml`（Tag / 手动触发构建多架构镜像与静态二进制 Release 产物）。
 
 #### 2. M4 与全项目收官验收门禁（DoD）
-- [ ] **跨站增量同步集成测试**：在单测/集成环境中启动 `Hub-A` 与 `Hub-B` 两个实例，验证 `Hub-B` 从 `Hub-A` 断点续传增量复制仓库且已存在公共分片零重复传输；
-- [ ] **离线 Bundle 往返测试**：`Hub-A` 导出 `.nhbundle` → 完全断网的 `Hub-B` 导入 → 下游客户端完整拉取全部文件并通过 `SHA-256` 校验；
-- [ ] **与 `NeoStor` 端到端联调**：`NeoStor` 调用 `/api/v1/admin/sync-jobs` 触发站点预热、读取 `recommended_vram_gb` 画像、签发实例受限 `HF_TOKEN`，机房 GPU 容器通过 `HF_ENDPOINT` 内网线速完成 `vLLM` / `SGLang` 模型冷启动。
+- [x] **跨站增量同步集成测试**：在单测/集成环境中启动 `Hub-A` 与 `Hub-B` 两个实例，验证 `Hub-B` 从 `Hub-A` 断点续传增量复制仓库且已存在公共分片零重复传输；
+- [x] **离线 Bundle 往返测试**：`Hub-A` 导出 `.nhbundle` → 完全断网的 `Hub-B` 导入 → 下游客户端完整拉取全部文件并通过 `SHA-256` 校验；
+- [x] **与 `NeoStor` 端到端联调**：`NeoStor` 调用 `/api/v1/admin/sync-jobs` 触发站点预热、读取 `recommended_vram_gb` 画像、签发实例受限 `HF_TOKEN`，机房 GPU 容器通过 `HF_ENDPOINT` 内网线速完成 `vLLM` / `SGLang` 模型冷启动。
 
 ---
 
