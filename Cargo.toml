@@ -89,4 +89,16 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+strip = "none"
+
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+
+[profile.server-dev]
+inherits = "dev"
+
+[profile.wasm-release]
+inherits = "release"
+strip = "none"
+opt-level = "z"

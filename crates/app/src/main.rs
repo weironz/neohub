@@ -1,3 +1,6 @@
+pub mod rpc;
+pub mod ui;
+
 #[cfg(feature = "server")]
 mod server;
 
@@ -156,4 +159,6 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(not(feature = "server"))]
-fn main() {}
+fn main() {
+    dioxus::launch(ui::App);
+}

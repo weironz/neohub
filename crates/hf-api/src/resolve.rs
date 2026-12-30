@@ -315,7 +315,164 @@ async fn resolve_inner(
             return Ok(resp);
         }
 
-        // Stream full body into CAS staging while verifying SHA-256, then serve requested Range from CAS.
+        // Multi-chunk Singleflight + 16 MiB Chunk Bitmap stream-through path
+        if let (Some(sha), Some(total_sz)) = (expected_sha256.clone(), expected_size) {
+            if total_sz > state.inflight.chunk_size() {
+                drop(upstream_resp.stream);
+                let upstream_client = state.upstream.clone();
+                let up_clone = up.clone();
+                let full_repo_c = full_repo.clone();
+                let rev_c = rev_name.to_string();
+                let path_c = file_path.to_string();
+                let site_id_c = state.config.server.site_id.clone();
+                let up_name_c = up.name.clone();
+                let up_bytes_c = state.upstream_bytes.clone();
+                let fetcher = std::sync::Arc::new(
+                    move |start: u64, end: u64| -> neohub_storage::BoxChunkFuture {
+                        let client = upstream_client.clone();
+                        let up_ref = up_clone.clone();
+                        let repo_ref = full_repo_c.clone();
+                        let rev_ref = rev_c.clone();
+                        let fp_ref = path_c.clone();
+                        let site_ref = site_id_c.clone();
+                        let uname_ref = up_name_c.clone();
+                        let ub_ref = up_bytes_c.clone();
+                        Box::pin(async move {
+                            let range_hdr = format!("bytes={start}-{end}");
+                            let resp = client
+                                .resolve_file(
+                                    &up_ref,
+                                    kind,
+                                    &repo_ref,
+                                    &rev_ref,
+                                    &fp_ref,
+                                    Some(&range_hdr),
+                                    false,
+                                )
+                                .await?;
+                            let Some(mut s) = resp.stream else {
+                                return Err(NeoHubError::Upstream("empty chunk stream".into()));
+                            };
+                            let mut buf =
+                                bytes::BytesMut::with_capacity((end - start + 1) as usize);
+                            while let Some(item) = s.next().await {
+                                let b = item.map_err(|e| NeoHubError::Upstream(e.to_string()))?;
+                                buf.extend_from_slice(&b);
+                            }
+                            let out = if resp.meta.status == StatusCode::OK
+                                && buf.len() > (end - start + 1) as usize
+                            {
+                                buf.freeze().slice((start as usize)..=(end as usize))
+                            } else {
+                                buf.freeze()
+                            };
+                            ub_ref
+                                .fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                            metrics::counter!(
+                                "neohub_upstream_fetch_bytes_total",
+                                "site" => site_ref,
+                                "upstream" => uname_ref,
+                                "status" => "ok"
+                            )
+                            .increment(out.len() as u64);
+                            Ok(out)
+                        })
+                    },
+                );
+
+                let (transfer, coalesced) = state
+                    .inflight
+                    .get_or_spawn(
+                        sha.clone(),
+                        Some(sha.clone()),
+                        total_sz,
+                        meta.content_type.clone(),
+                        state.cas.clone(),
+                        state.db.clone(),
+                        fetcher,
+                    )
+                    .await?;
+
+                if coalesced {
+                    state
+                        .coalesced_total
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    metrics::counter!(
+                        "neohub_singleflight_coalesced_total",
+                        "site" => state.config.server.site_id.clone()
+                    )
+                    .increment(1);
+                }
+
+                let _ = persist_tree_mapping(
+                    state,
+                    ns,
+                    repo_name,
+                    kind,
+                    up.id,
+                    rev_name,
+                    &commit_oid,
+                    file_path,
+                    &sha,
+                    total_sz as i64,
+                    etag_raw.as_deref(),
+                )
+                .await;
+
+                let parsed_range = match range_str {
+                    Some(rs) => ByteRange::parse_header(rs, total_sz)?,
+                    None => None,
+                };
+                let (status, content_len, content_range) = match parsed_range {
+                    Some(r) => (
+                        StatusCode::PARTIAL_CONTENT,
+                        r.len(),
+                        Some(r.content_range_header(total_sz)),
+                    ),
+                    None => (StatusCode::OK, total_sz, None),
+                };
+                if coalesced {
+                    state
+                        .hit_bytes
+                        .fetch_add(content_len, std::sync::atomic::Ordering::Relaxed);
+                    metrics::counter!(
+                        "neohub_cache_hit_bytes_total",
+                        "site" => state.config.server.site_id.clone(),
+                        "mode" => "stream_through"
+                    )
+                    .increment(content_len);
+                }
+                let cache_hdr = if coalesced { "STREAM" } else { "MISS" };
+                let body = Body::from_stream(
+                    transfer.subscribe_range_stream(state.cas.clone(), parsed_range),
+                );
+                let mut resp = Response::new(body);
+                *resp.status_mut() = status;
+                attach_hf_headers(
+                    resp.headers_mut(),
+                    file_path,
+                    &commit_oid,
+                    &sha,
+                    total_sz,
+                    cache_hdr,
+                );
+                let mime = mime_guess::from_path(file_path).first_or_octet_stream();
+                if let Ok(v) = HeaderValue::from_str(mime.as_ref()) {
+                    resp.headers_mut().insert(header::CONTENT_TYPE, v);
+                }
+                if let Ok(v) = HeaderValue::from_str(&content_len.to_string()) {
+                    resp.headers_mut().insert(header::CONTENT_LENGTH, v);
+                }
+                if let Some(cr) = content_range {
+                    if let Ok(v) = HeaderValue::from_str(&cr) {
+                        resp.headers_mut().insert(header::CONTENT_RANGE, v);
+                    }
+                }
+                return Ok(resp);
+            }
+        }
+
+        // Direct single-stream path into CAS staging (for small single-chunk blobs or unknown size)
         let Some(stream) = upstream_resp.stream else {
             return Err(NeoHubError::Upstream("missing upstream body stream".into()));
         };
@@ -328,6 +485,9 @@ async fn resolve_inner(
         )
         .await?;
 
+        state
+            .upstream_bytes
+            .fetch_add(stored_size, std::sync::atomic::Ordering::Relaxed);
         metrics::counter!("neohub_upstream_fetch_bytes_total", "site" => state.config.server.site_id.clone(), "upstream" => up.name.clone(), "status" => "ok")
             .increment(stored_size);
 
@@ -427,6 +587,9 @@ async fn serve_cas_blob(
     };
 
     if cache_status == "HIT" && !is_head {
+        state
+            .hit_bytes
+            .fetch_add(content_len, std::sync::atomic::Ordering::Relaxed);
         metrics::counter!("neohub_cache_hit_bytes_total", "site" => state.config.server.site_id.clone(), "mode" => "hit")
             .increment(content_len);
     }

@@ -158,6 +158,33 @@ impl<'a> SyncJobStore<'a> {
         }
     }
 
+    pub async fn touch_heartbeat(&self, id: Uuid) -> Result<()> {
+        let now = Utc::now();
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                sqlx::query(
+                    "UPDATE sync_jobs SET heartbeat_at = $1, updated_at = $1 WHERE id = $2",
+                )
+                .bind(now)
+                .bind(id)
+                .execute(pg)
+                .await
+                .map_err(db_err)?;
+            }
+            DbPool::Sqlite(sq) => {
+                sqlx::query(
+                    "UPDATE sync_jobs SET heartbeat_at = ?1, updated_at = ?1 WHERE id = ?2",
+                )
+                .bind(format_ts_utc(now))
+                .bind(id.to_string())
+                .execute(&sq.writer)
+                .await
+                .map_err(db_err)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn heartbeat(&self, id: Uuid, progress_bytes: i64, total_bytes: i64) -> Result<()> {
         let now = Utc::now();
         match self.0 {

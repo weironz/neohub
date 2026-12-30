@@ -47,7 +47,7 @@ web = [
 
 [dependencies]
 neohub-types = { workspace = true }
-dioxus = { workspace = true }
+dioxus = { workspace = true, features = ["lib", "launch"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

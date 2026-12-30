@@ -1,6 +1,9 @@
+use crate::rpc::UiContext;
+use crate::ui::App;
 use anyhow::Result;
 use axum::extract::DefaultBodyLimit;
 use axum::{routing::get, Json, Router};
+use dioxus::server::{DioxusRouterExt, ServeConfig};
 use neohub_db::{AccessTracker, Database};
 use neohub_hf_api::HfAppState;
 use neohub_storage::CasStore;
@@ -24,6 +27,14 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
     let state = HfAppState::new(cfg.clone(), db, cas, tracker);
     state.seed_default_upstreams().await?;
 
+    // Background workers (Redis-less sync queue + hysteresis LRU GC)
+    let _worker_tx = neohub_sync::spawn_workers(state.clone(), cfg.server.worker_concurrency);
+    let _gc_tx = neohub_sync::spawn_gc_loop(state.clone());
+
+    crate::rpc::init_ui_context(UiContext {
+        state: state.clone(),
+    });
+
     let health = HealthResponse {
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -37,7 +48,12 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 
-    let app = Router::new()
+    let ui_cfg = ServeConfig::new();
+    let has_public_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("public").is_dir()))
+        .unwrap_or(false);
+    let base_router = Router::new()
         .route(
             "/healthz",
             get({
@@ -46,6 +62,11 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
             }),
         )
         .merge(hf_router);
+    let app = if has_public_dir {
+        base_router.serve_dioxus_application(ui_cfg, App)
+    } else {
+        base_router.serve_api_application(ui_cfg, App)
+    };
 
     let addr = &cfg.server.data_listen;
     let listener = TcpListener::bind(addr).await?;
@@ -54,7 +75,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         site_id = %cfg.server.site_id,
         db = %state.db.dialect(),
         storage = %state.cas.backend_name(),
-        "NeoHub M1 server listening"
+        "NeoHub M2 server listening (HF data plane + Dioxus 0.7 console)"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())

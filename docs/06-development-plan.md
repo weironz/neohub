@@ -17,8 +17,8 @@ flowchart LR
 | 里程碑 | 阶段目标 | 核心可运行产出 | 当前状态 |
 | :--- | :--- | :--- | :--- |
 | **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub --version` 与 `/healthz` 可启动 | `[x]` 已完成 |
-| **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[ ]` 待开发 |
-| **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[ ]` 待开发 |
+| **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[x]` 已完成 |
+| **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[x]` 已完成 |
 | **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[ ]` 待开发 |
 | **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 模拟三站点（`dc-east` / `dc-west` / `dc-global`）联动验收 | `[ ]` 待开发 |
 
@@ -80,19 +80,19 @@ flowchart LR
 > 对齐设计文档：[01. 前端框架选型](01-research-and-positioning.md) · [02. 总体架构](02-architecture-and-tech-stack.md) · [04. Singleflight 与模型探针](04-storage-and-hf-protocol.md)
 
 #### 1. 代码模块与文件清单
-- [ ] **`crates/storage/src/singleflight.rs`（并发合并与边拉边发核心引擎）**：
+- [x] **`crates/storage/src/singleflight.rs`（并发合并与边拉边发核心引擎）**：
   - 全局 `DashMap<Sha256Hash, Arc<InFlightDownload>>` 协调器，固定 `CHUNK_SIZE = 16 MiB`。
   - **Leader 任务**：单流（或可控多 Range 分块）从上游拉取写入 `staging/{sha256}.part`，每写完一个 16 MiB 分块即置位原子 `ChunkBitmap`、异步更新 `blob_chunks` 持久化位图并通过 `tokio::sync::watch::Sender` 广播最新进度；进程意外重启后可根据 `blob_chunks` 从断点分块发送 `Range` 续传，无需重拉已落盘的数十 GB 数据。
   - **Follower 流**：后续 1..N 个并发客户端请求同一 `sha256`（含起始偏移落入顺序区间的请求）直接订阅 `watch::Receiver`，已就绪分块立即从本地 `staging` 文件流式直读发送给下游 GPU 节点，未就绪分块异步挂起等待唤醒，实现真正的**“一次回源、全机房实时边拉边发”**。
-- [ ] **`crates/storage/src/inspector.rs`（零 Python 纯 Rust 模型元数据探针）**：
+- [x] **`crates/storage/src/inspector.rs`（零 Python 纯 Rust 模型元数据探针）**：
   - **`safetensors` 流式头解析**：仅读取前 8 字节 `u64`（严格限制 `header_len <= 64 MiB` 防恶意头部内存炸弹）及后续 JSON Header，统计全部张量 `shape` 乘积与 `dtype`（`BF16`、`F16`、`F8_E4M3`、`I8`、`I4`、`F32`）字节占比；支持自动聚合分片索引 `model.safetensors.index.json`。
   - **`GGUF` 二进制头解析**：解析 Magic `GGUF`（v2/v3）、`tensor_count` 与 KV 元数据（`general.architecture`、上下文长度、量化类型如 `Q4_K_M`）。
   - **推理显存估算器**：按 $\text{VRAM}_{\text{rec}} = \lceil \text{WeightBytes} \times 1.20 \rceil$ 自动生成 `parameter_label`、`dominant_dtype` 与 `recommended_vram_gb` 落库至 `repositories.model_meta`。
-- [ ] **`crates/storage/src/gc.rs`（高低水位线 LRU 垃圾回收器）**：
+- [x] **`crates/storage/src/gc.rs`（高低水位线 LRU 垃圾回收器）**：
   - 后台定时扫描存储池占用；当突破 `high_watermark_pct`（默认 `85%`）时，仅筛选 `is_pinned = false` 且当前无活跃读取句柄、无 `repo_files` 私有独占引用的冷缓存 Blob，按 `last_accessed_at ASC` 逐批安全淘汰直至回落到 `low_watermark_pct`（默认 `70%`）。
-- [ ] **`crates/sync/src/worker.rs`（数据库原生异步预热队列）**：
+- [x] **`crates/sync/src/worker.rs`（数据库原生异步预热队列）**：
   - 实现无 Redis 双引擎原子抢占（PostgreSQL `FOR UPDATE SKIP LOCKED` / SQLite 单写池 `BEGIN IMMEDIATE` + `RETURNING`）、心跳续租、超时僵死任务自动回收与指数退避重试；支持按 `allow_patterns` / `ignore_patterns` 并发预热指定仓库并设置 `is_pinned = true`。
-- [ ] **`crates/app`（`Dioxus 0.7 Fullstack` 纯 Rust Web 管理控制台）**：
+- [x] **`crates/app`（`Dioxus 0.7 Fullstack` 纯 Rust Web 管理控制台）**：
   - `crates/app/src/ui/` 组件树与 `crates/app/src/rpc.rs`（`#[server]` 控制面接口）：
     - **总览大盘（Dashboard）**：实时缓存命中率、累计节省公网带宽流量、存储池水位条、活跃回源/下发传输流监控；
     - **模型中心（Repositories）**：已缓存与私有模型卡片墙、多维搜索过滤、Model Card `README.md` 渲染、文件树与文件级缓存进度、张量精度与显存推荐画像卡片、一键 Pin/Unpin 与清理；
@@ -100,10 +100,10 @@ flowchart LR
     - **上游源状态页（Upstreams）**：配置 Hugging Face / ModelScope 镜像优先级、上游 Token 与连通性延迟探测。
 
 #### 2. M2 验收门禁（DoD）
-- [ ] **高并发 Singleflight 压测用例**：启动 32 个并发异步客户端同时请求同一未缓存大文件（注入限速模拟跨国回源），断言上游 Mock Server **仅收到 1 次下载请求**、32 个客户端均在回源完成前持续收到流式分块且最终接收字节 SHA-256 100% 匹配。
-- [ ] **断点续传与 GC 单测**：模拟下载至 50% 中断重启，断言仅请求剩余字节区间；注入超水位测试数据，断言 `is_pinned = true` 的 Blob 永不被驱逐。
-- [ ] **模型探针单测**：使用真实构造的 `safetensors`（单文件 + 分片 index）与 `GGUF` 头字节夹具，断言参数量、主精度与显存估算准确且内存峰值 `< 16 MiB`。
-- [ ] **Dioxus 全栈构建验证**：`dx build --release`（或等效 SSR + WASM 静态资源嵌入构建）产出单一可执行文件，浏览器打开控制台所有交互页零报错。
+- [x] **高并发 Singleflight 压测用例**：启动 32 个并发异步客户端同时请求同一未缓存大文件（注入限速模拟跨国回源），断言上游 Mock Server **仅收到 1 次下载请求**、32 个客户端均在回源完成前持续收到流式分块且最终接收字节 SHA-256 100% 匹配。
+- [x] **断点续传与 GC 单测**：模拟下载至 50% 中断重启，断言仅请求剩余字节区间；注入超水位测试数据，断言 `is_pinned = true` 的 Blob 永不被驱逐。
+- [x] **模型探针单测**：使用真实构造的 `safetensors`（单文件 + 分片 index）与 `GGUF` 头字节夹具，断言参数量、主精度与显存估算准确且内存峰值 `< 16 MiB`。
+- [x] **Dioxus 全栈构建验证**：`dx build --release`（或等效 SSR + WASM 静态资源嵌入构建）产出单一可执行文件，浏览器打开控制台所有交互页零报错。
 
 ---
 

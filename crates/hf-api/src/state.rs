@@ -1,8 +1,9 @@
 use crate::upstream_client::UpstreamClient;
 use neohub_db::{AccessTracker, Database};
-use neohub_storage::CasStore;
+use neohub_storage::{CasStore, InflightRegistry};
 use neohub_types::{NeoHubConfig, NeoHubError, Result};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -11,9 +12,13 @@ pub struct HfAppState {
     pub config: Arc<NeoHubConfig>,
     pub db: Database,
     pub cas: CasStore,
+    pub inflight: InflightRegistry,
     pub upstream: UpstreamClient,
     pub tracker: AccessTracker,
     pub admin_token_sha256: Arc<RwLock<Option<String>>>,
+    pub hit_bytes: Arc<AtomicU64>,
+    pub upstream_bytes: Arc<AtomicU64>,
+    pub coalesced_total: Arc<AtomicU64>,
 }
 
 impl HfAppState {
@@ -29,13 +34,21 @@ impl HfAppState {
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(sha256_hex);
+        let inflight = InflightRegistry::new(
+            config.storage.chunk_size_bytes,
+            config.server.site_id.clone(),
+        );
         Self {
             config,
             db,
             cas,
+            inflight,
             upstream: UpstreamClient::new(),
             tracker,
             admin_token_sha256: Arc::new(RwLock::new(admin_hash)),
+            hit_bytes: Arc::new(AtomicU64::new(0)),
+            upstream_bytes: Arc::new(AtomicU64::new(0)),
+            coalesced_total: Arc::new(AtomicU64::new(0)),
         }
     }
 

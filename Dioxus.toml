@@ -12,3 +12,7 @@ watch_path = ["crates/app/src", "crates/types/src"]
 [web.resource]
 style = []
 script = []
+
+[web.resource.dev]
+style = []
+script = []
