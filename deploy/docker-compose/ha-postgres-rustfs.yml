@@ -1,0 +1,94 @@
+# NeoHub HA deployment template (PostgreSQL 16 + RustFS S3 + local NVMe tier cache)
+# Usage:
+#   cp .env.example .env && vi .env
+#   cp config/production.toml.example config/production.toml && vi config/production.toml
+#   docker compose -f deploy/docker-compose/ha-postgres-rustfs.yml --env-file .env up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-neohub}
+      POSTGRES_USER: ${POSTGRES_USER:-neohub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - neohub-ha
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-neohub} -d ${POSTGRES_DB:-neohub}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+      RUSTFS_VOLUMES: /data
+    volumes:
+      - rustfsdata:/data
+    networks:
+      - neohub-ha
+
+  rustfs-init:
+    image: minio/mc:latest
+    depends_on:
+      - rustfs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        until mc alias set fs http://rustfs:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY" >/dev/null 2>&1; do
+          echo 'waiting for rustfs...'; sleep 2;
+        done;
+        mc mb --ignore-existing fs/${RUSTFS_BUCKET:-neohub-cas};
+        mc anonymous set none fs/${RUSTFS_BUCKET:-neohub-cas};
+        echo 'rustfs bucket ready';
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+    networks:
+      - neohub-ha
+    restart: "no"
+
+  neohub:
+    image: ${NEOHUB_IMAGE:-neohub:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+    environment:
+      RUST_LOG: ${RUST_LOG:-info,neohub=info}
+      NEOHUB_SITE_ID: ${NEOHUB_SITE_ID:-dc-east}
+      DATABASE_URL: postgres://${POSTGRES_USER:-neohub}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-neohub}
+      NEOHUB_S3_ENDPOINT: http://rustfs:9000
+      NEOHUB_S3_BUCKET: ${RUSTFS_BUCKET:-neohub-cas}
+      NEOHUB_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      NEOHUB_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:?NEOHUB_ADMIN_TOKEN is required}
+      HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
+    ports:
+      - "${NEOHUB_DATA_PORT:-8080}:8080"
+      - "127.0.0.1:${NEOHUB_ADMIN_PORT:-9090}:9090"
+    volumes:
+      - neohub_cache:/data/neohub/cache
+      - ../../config/production.toml:/etc/neohub/neohub.toml:ro
+    networks:
+      - neohub-ha
+
+networks:
+  neohub-ha:
+    driver: bridge
+
+volumes:
+  pgdata:
+  rustfsdata:
+  neohub_cache:

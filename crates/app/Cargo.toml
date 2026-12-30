@@ -1,0 +1,79 @@
+[package]
+name = "neohub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "neohub"
+path = "src/main.rs"
+
+[features]
+default = ["server"]
+server = [
+    "dep:neohub-db",
+    "dep:neohub-storage",
+    "dep:neohub-hf-api",
+    "dep:neohub-sync",
+    "dep:tokio",
+    "dep:axum",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:clap",
+    "dep:tracing-subscriber",
+    "dep:rustls",
+    "dep:metrics",
+    "dep:metrics-exporter-prometheus",
+    "dep:pulldown-cmark",
+    "dep:anyhow",
+    "dep:reqwest",
+    "dep:futures",
+    "dep:bytes",
+    "dep:sha2",
+    "dep:hex",
+    "dep:argon2",
+    "dep:rand",
+    "dep:chrono",
+    "neohub-types/native",
+    "dioxus/server",
+    "dioxus/router",
+    "dioxus/fullstack",
+]
+web = [
+    "dioxus/web",
+    "dioxus/router",
+    "dioxus/fullstack",
+]
+
+[dependencies]
+neohub-types = { workspace = true }
+dioxus = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+
+# Server-only dependencies
+neohub-db = { workspace = true, optional = true }
+neohub-storage = { workspace = true, optional = true }
+neohub-hf-api = { workspace = true, optional = true }
+neohub-sync = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+metrics = { workspace = true, optional = true }
+metrics-exporter-prometheus = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }

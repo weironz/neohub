@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/types",
+    "crates/db",
+    "crates/storage",
+    "crates/hf-api",
+    "crates/sync",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+neohub-types = { path = "crates/types", default-features = false }
+neohub-db = { path = "crates/db" }
+neohub-storage = { path = "crates/storage" }
+neohub-hf-api = { path = "crates/hf-api" }
+neohub-sync = { path = "crates/sync" }
+
+# Async runtime & HTTP server
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "cors", "compression-gzip", "limit", "fs"] }
+http = "1"
+bytes = "1"
+futures = "0.3"
+
+# Fullstack UI (Dioxus 0.7)
+dioxus = { version = "0.7", default-features = false }
+
+# Database (PostgreSQL + SQLite dual backend)
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite", "uuid", "chrono", "json", "migrate"] }
+
+# Unified storage (FS + S3)
+opendal = { version = "0.52", features = ["services-fs", "services-s3"] }
+
+# HTTP client
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+
+# Serialization & config
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# Identifiers & time
+uuid = { version = "1", features = ["v7", "serde", "js"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Crypto & hashing
+sha2 = "0.10"
+blake3 = "1.6"
+hex = "0.4"
+hmac = "0.12"
+base64 = "0.22"
+argon2 = "0.5"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+# Model inspection & bundles & markdown
+safetensors = "0.5"
+globset = "0.4"
+tar = "0.4"
+zstd = "0.13"
+pulldown-cmark = "0.12"
+
+# Concurrency
+dashmap = "6"
+
+# Observability & CLI & errors
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+thiserror = "2"
+anyhow = "1"
+url = "2"
+mime_guess = "2"
+percent-encoding = "2"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

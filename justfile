@@ -55,8 +55,26 @@ check:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo check --workspace
 
-# 运行单元测试与集成测试
+# 仅运行 Clippy 严格检查
+clippy:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# 运行单元测试与集成测试（SQLite 默认）
 test:
+    cargo test --workspace
+
+# 运行 SQLite 模式全量测试
+test-sqlite:
+    cargo test --workspace
+
+# 运行 PostgreSQL 模式双库契约测试（需设置 NEOHUB_TEST_PG_URL）
+test-pg url="postgres://neohub:neohub_dev_pass@127.0.0.1:5432/neohub":
+    NEOHUB_TEST_PG_URL={{url}} cargo test -p neohub-db --test contract_suite
+
+# 本地 CI 全量门禁检查
+ci-local:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
 
 # 构建 Debug 二进制
@@ -66,6 +84,10 @@ build:
 # 构建 Release 单二进制
 build-release:
     cargo build --release --bin neohub
+
+# 构建 Dioxus 0.7 Fullstack 生产包（SSR + WASM）
+build-fullstack:
+    dx build --release --platform web
 
 # 单机极简模式运行（SQLite WAL + 本地 CAS 目录）
 run-standalone config="config/standalone.toml":

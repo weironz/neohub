@@ -1,0 +1,32 @@
+[package]
+name = "neohub-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neohub-types = { workspace = true, features = ["native"] }
+neohub-db = { workspace = true }
+neohub-storage = { workspace = true }
+neohub-hf-api = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+globset = { workspace = true }
+tar = { workspace = true }
+zstd = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+metrics = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rustls = { workspace = true }

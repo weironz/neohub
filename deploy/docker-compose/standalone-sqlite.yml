@@ -1,0 +1,36 @@
+# NeoHub standalone edge deployment (SQLite WAL + local NVMe CAS, zero external dependencies)
+# Usage:
+#   docker compose -f deploy/docker-compose/standalone-sqlite.yml up -d
+
+services:
+  neohub:
+    image: ${NEOHUB_IMAGE:-neohub:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:8080
+      - --db-url
+      - sqlite:///data/neohub/meta.db?mode=rwc
+      - --storage-fs-root
+      - /data/neohub/cas
+    environment:
+      RUST_LOG: ${RUST_LOG:-info,neohub=info}
+      NEOHUB_SITE_ID: ${NEOHUB_SITE_ID:-dc-east}
+      NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:-nh_admin_change_me_in_production}
+      HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
+    ports:
+      - "${NEOHUB_DATA_PORT:-8080}:8080"
+    volumes:
+      - neohub_standalone_data:/data/neohub
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  neohub_standalone_data:

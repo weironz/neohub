@@ -16,7 +16,7 @@ flowchart LR
 
 | 里程碑 | 阶段目标 | 核心可运行产出 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub --version` 与 `/healthz` 可启动 | `[ ]` 待开发 |
+| **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub --version` 与 `/healthz` 可启动 | `[x]` 已完成 |
 | **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[ ]` 待开发 |
 | **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[ ]` 待开发 |
 | **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[ ]` 待开发 |
@@ -29,18 +29,18 @@ flowchart LR
 ### Milestone 0 (M0)：Cargo Workspace 脚手架、配置体系与双数据库 CI
 
 #### 1. 代码模块与文件清单
-- [ ] **根工程与构建门禁**：
+- [x] **根工程与构建门禁**：
   - `Cargo.toml`（Workspace 统一管理 `tokio`、`axum 0.8`、`dioxus 0.7`、`sqlx 0.8`、`opendal`、`reqwest`、`dashmap`、`sha2`、`uuid`、`tracing`、`clap`、`figment`/`toml` 版本；强制开启 `rustls` `ring` 后端避免多依赖 TLS Provider 冲突）
   - `rust-toolchain.toml`、`Justfile`（定义 `just fmt`、`just clippy`、`just test-sqlite`、`just test-pg`、`just build-release`）
   - `.github/workflows/ci.yml`（矩阵运行 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、SQLite 内存/临时文件全量单测、PostgreSQL Service Container 全量集成测试）
-- [ ] **`crates/types`（共享领域模型与配置定义）**：
+- [x] **`crates/types`（共享领域模型与配置定义）**：
   - `crates/types/src/config.rs`：支持 TOML 配置文件 + `NEOHUB_*` 环境变量 + CLI 参数三层覆盖（监听地址、数据库 URL、存储后端配置、上游源列表、GC 水位线、管理员引导 Token）
   - `crates/types/src/error.rs`：统一错误枚举 `NeoHubError`，映射标准 Hugging Face 兼容 JSON 错误响应与 HTTP 状态码（`401`、`403`、`404`、`416 Range Not Satisfiable`、`429`、`502`）
   - `crates/types/src/models.rs`：`RepoKind`（`model` / `dataset` / `space`）、`BlobState`、`CacheStatus`、`ModelInspectMeta`、UUIDv7 生成辅助函数
 
 #### 2. M0 验收门禁（DoD）
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` 零警告通过；
-- [ ] `neohub serve` 可分别用最小 SQLite 参数与配置文件启动，`GET /healthz` 返回版本、数据库方言与存储后端就绪状态。
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` 零警告通过；
+- [x] `neohub serve` 可分别用最小 SQLite 参数与配置文件启动，`GET /healthz` 返回版本、数据库方言与存储后端就绪状态。
 
 ---
 

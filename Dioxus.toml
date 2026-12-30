@@ -1,0 +1,14 @@
+[application]
+name = "neohub"
+default_platform = "web"
+
+[web.app]
+title = "NeoHub — AI Model Registry & Streaming Cache"
+
+[web.watcher]
+reload_html = true
+watch_path = ["crates/app/src", "crates/types/src"]
+
+[web.resource]
+style = []
+script = []

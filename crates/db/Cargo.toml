@@ -1,0 +1,20 @@
+[package]
+name = "neohub-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neohub-types = { workspace = true, features = ["native"] }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rustls = { workspace = true }

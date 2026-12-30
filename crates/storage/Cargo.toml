@@ -1,0 +1,31 @@
+[package]
+name = "neohub-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neohub-types = { workspace = true, features = ["native"] }
+neohub-db = { workspace = true }
+opendal = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+sha2 = { workspace = true }
+blake3 = { workspace = true }
+hex = { workspace = true }
+dashmap = { workspace = true }
+safetensors = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rustls = { workspace = true }
