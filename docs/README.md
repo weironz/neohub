@@ -44,7 +44,7 @@ flowchart TB
 | **第 2 篇** | **[02-architecture-and-tech-stack.md](02-architecture-and-tech-stack.md)** | 单二进制总体分层架构、Axum 路由物理分流、核心 Crate 版本与理由、Cargo Workspace 划分、双部署拓扑 | 系统总体架构图、Crate 选型矩阵、Workspace 目录规范、单机与 IDC HA 部署拓扑 |
 | **第 3 篇** | **[03-database-dual-backend.md](03-database-dual-backend.md)** | 双数据库业务价值、`enum DbPool` vs `sqlx::Any`、SQLite WAL 读写池硬化、跨方言统一范式、核心数据模型 | 双端无锁任务抢占 SQL、双迁移树 CI 规范、12 张核心表完整 Schema 与索引设计 |
 | **第 4 篇** | **[04-storage-and-hf-protocol.md](04-storage-and-hf-protocol.md)** | 两级扇出 CAS 布局与 LRU GC、16 MiB Chunk Bitmap 边拉边发流式穿透、纯 Rust 模型探针、HF 全量 API 与 Xet 代理 | Singleflight 时序图、`safetensors`/`GGUF` 显存估算模型、HF 下载/上传 HTTP 协议详表 |
-| **第 5 篇** | **[05-neostor-integration-and-roadmap.md](05-neostor-integration-and-roadmap.md)** | `NeoStor` 中心控制面与多站点（`readyidc`/`datazone`/`ais-c1`）协同接口、运行时环境变量注入、可观测指标、分阶段里程碑 | 管理 REST API 契约、Prometheus `/metrics` 指标字典、M1–M4 工程实施路线图 |
+| **第 5 篇** | **[05-neostor-integration-and-roadmap.md](05-neostor-integration-and-roadmap.md)** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）协同接口、运行时环境变量注入、可观测指标、分阶段里程碑 | 管理 REST API 契约、Prometheus `/metrics` 指标字典、M1–M4 工程实施路线图 |
 | **第 6 篇** | **[06-development-plan.md](06-development-plan.md)** | M0–M4 逐阶段模块/文件清单、双库 CI 与 Mock HF/Xet 测试策略、并发压测门禁与新研发会话交接纪律 | 可直接按 `[ ]` 勾选推进的全周期可执行工程开发清单 |
 
 ---

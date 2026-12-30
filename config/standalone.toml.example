@@ -1,0 +1,29 @@
+# NeoHub 单机 / 边缘极简模式配置示例（SQLite WAL + 本地文件系统 CAS）
+# 复制为 config/standalone.toml 后按需调整
+
+[server]
+site_id = "dc-east"
+data_listen = "0.0.0.0:8080"
+admin_listen = "0.0.0.0:9090"
+
+[database]
+url = "sqlite:///data/neohub/meta.db?mode=rwc"
+sqlite_read_pool_size = 32
+
+[storage]
+backend = "fs"
+fs_root = "/data/neohub/cas"
+gc_high_watermark_pct = 85
+gc_low_watermark_pct = 70
+
+[[upstreams]]
+name = "hf-official"
+kind = "huggingface"
+endpoint = "https://huggingface.co"
+priority = 100
+
+[[upstreams]]
+name = "modelscope-cn"
+kind = "modelscope"
+endpoint = "https://modelscope.cn"
+priority = 80

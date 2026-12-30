@@ -20,7 +20,7 @@ flowchart LR
 | **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[ ]` 待开发 |
 | **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[ ]` 待开发 |
 | **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[ ]` 待开发 |
-| **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 三站点（`readyidc` / `datazone` / `ais-c1`）联动验收 | `[ ]` 待开发 |
+| **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 模拟三站点（`dc-east` / `dc-west` / `dc-global`）联动验收 | `[ ]` 待开发 |
 
 ---
 

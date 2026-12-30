@@ -1,0 +1,94 @@
+# NeoHub 本地开发与单机栈编排
+#
+# 常用启动方式（也可通过 justfile 调用）：
+#   1. 仅启动开发依赖（PostgreSQL + RustFS）：
+#        docker compose up -d postgres rustfs rustfs-init
+#   2. 启动完整容器栈（含 NeoHub 应用容器）：
+#        docker compose --profile app up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: neohub-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-neohub}
+      POSTGRES_USER: ${POSTGRES_USER:-neohub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-neohub_dev_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-neohub} -d ${POSTGRES_DB:-neohub}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: neohub-dev-rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-neohubadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-neohub_dev_secret_key}
+      RUSTFS_VOLUMES: /data
+    ports:
+      - "${RUSTFS_API_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfsdata:/data
+
+  rustfs-init:
+    image: minio/mc:latest
+    container_name: neohub-dev-rustfs-init
+    depends_on:
+      - rustfs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        until mc alias set fs http://rustfs:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY" >/dev/null 2>&1; do
+          echo 'waiting for rustfs...'; sleep 2;
+        done;
+        mc mb --ignore-existing fs/${RUSTFS_BUCKET:-neohub-cas};
+        mc anonymous set none fs/${RUSTFS_BUCKET:-neohub-cas};
+        echo 'rustfs bucket ready';
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-neohubadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-neohub_dev_secret_key}
+    restart: "no"
+
+  neohub:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${NEOHUB_IMAGE:-neohub:latest}
+    container_name: neohub-dev-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+    environment:
+      RUST_LOG: ${RUST_LOG:-info,neohub=debug}
+      NEOHUB_SITE_ID: ${NEOHUB_SITE_ID:-dc-east}
+      DATABASE_URL: ${DATABASE_URL:-postgres://neohub:neohub_dev_pass@postgres:5432/neohub}
+      NEOHUB_S3_ENDPOINT: http://rustfs:9000
+      NEOHUB_S3_BUCKET: ${RUSTFS_BUCKET:-neohub-cas}
+      NEOHUB_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-neohubadmin}
+      NEOHUB_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-neohub_dev_secret_key}
+      NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:-nh_admin_dev_token}
+      HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
+    ports:
+      - "${NEOHUB_DATA_PORT:-8080}:8080"
+      - "${NEOHUB_ADMIN_PORT:-9090}:9090"
+    volumes:
+      - neohub_data:/data/neohub
+      - ./config/standalone.toml.example:/etc/neohub/neohub.toml:ro
+
+volumes:
+  pgdata:
+  rustfsdata:
+  neohub_data:

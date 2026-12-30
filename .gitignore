@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Local environment & runtime configs
+.env
+.env.*
+!.env.example
+config/*.toml
+!config/*.toml.example
+
+# Local data & SQLite artifacts
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS & IDE
+.DS_Store
+.vscode/
+.idea/

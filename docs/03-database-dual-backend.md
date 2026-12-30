@@ -275,7 +275,7 @@ CREATE INDEX idx_project_members_user_id ON project_members(user_id);
 -- 5. 上游仓库源配置表（支持 Hugging Face / ModelScope / 上级或对等 NeoHub）
 CREATE TABLE upstreams (
     id                  UUID PRIMARY KEY,
-    name                TEXT NOT NULL UNIQUE,             -- 如 "hf-official", "modelscope-cn", "readyidc-hub"
+    name                TEXT NOT NULL UNIQUE,             -- 如 "hf-official", "modelscope-cn", "dc-east-hub"
     kind                TEXT NOT NULL CHECK (kind IN ('huggingface', 'modelscope', 'neohub')),
     endpoint_url        TEXT NOT NULL,                    -- 如 "https://huggingface.co"
     auth_token_enc      TEXT,                             -- AES-256-GCM 加密存储的上游 HF_TOKEN

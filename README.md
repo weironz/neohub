@@ -108,8 +108,8 @@ neohub serve --config /etc/neohub/production.toml
 ### 2. 推理引擎与开发工具零改造加速
 
 ```bash
-# 指向机房本地 NeoHub 实例
-export HF_ENDPOINT="http://neohub.readyidc.internal:8080"
+# 指向机房本地 NeoHub 实例（示例地址）
+export HF_ENDPOINT="http://neohub.dc-east.internal:8080"
 export HF_TOKEN="nh_prod_xxxxxxxxxxxxxxxxxxxxxxxx"
 
 # vLLM 直接拉取并启动 671B FP8 推理服务
@@ -125,6 +125,34 @@ hf upload internal-team/qwen2.5-72b-medical-sft ./checkpoints/step-4000
 
 ---
 
+## 构建与部署工具（Docker Compose & justfile）
+
+仓库内置 [`justfile`](justfile)、[`Dockerfile`](Dockerfile)、[`docker-compose.yml`](docker-compose.yml)（本地开发与单机栈）与 [`docker-compose.prod.yml`](docker-compose.prod.yml)（PostgreSQL 16 + RustFS 生产高可用栈），配合 [`config/`](config/) 与 [`.env.example`](.env.example) 实现标准化构建与部署：
+
+```bash
+# 查看所有可用快捷命令
+just
+
+# 1. 初始化本地 .env 与配置模板
+just init-env
+
+# 2. 启动本地开发依赖（PostgreSQL + RustFS + 自动建桶）
+just dev-deps
+
+# 3. Rust 静态检查与构建
+just check
+just build-release
+
+# 4. 构建 Docker 镜像 / 启动生产高可用栈
+just docker-build
+just prod-up
+
+# 5. 远程离线镜像分发与部署（示例）
+just deploy-remote user@neohub-node /opt/neohub
+```
+
+---
+
 ## 架构与调研文档目录
 
 本项目采用**文档驱动设计（Design-First Engineering）**，完整行业调研、架构决策记录（ADR）、数据库 Schema 与协议规范详见 [`docs/`](docs/README.md)：
@@ -136,7 +164,7 @@ hf upload internal-team/qwen2.5-72b-medical-sft ./checkpoints/step-4000
 | **[02](docs/02-architecture-and-tech-stack.md)** | **系统总体架构、技术栈与单二进制工程结构** | 总体分层架构、Axum 控制面/零拷贝数据面路由隔离、核心 Crate 选型矩阵、Cargo Workspace 目录规划及单机/IDC 高可用双部署拓扑 |
 | **[03](docs/03-database-dual-backend.md)** | **PostgreSQL + SQLite 双数据库兼容设计** | `enum DbPool` 原生双擎架构、SQLite WAL + 读写分离池高并发硬化、跨方言统一范式（UUIDv7、JSON、无 Redis 原子任务抢占）及 12 张核心表完整 Schema |
 | **[04](docs/04-storage-and-hf-protocol.md)** | **CAS 存储引擎、Singleflight 流式穿透缓存与 HF 协议规范** | 两级扇出 CAS 布局与水位线 LRU GC、16 MiB 分块位图边拉边发引擎、纯 Rust `safetensors`/`GGUF` 解析器、完整 HF 下载/LFS 上传协议与 Xet 重定向适配 |
-| **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多机房（`readyidc`/`datazone`/`ais-c1`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
+| **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
 | **[06](docs/06-development-plan.md)** | **完整工程开发计划与里程碑验收清单（M0–M4）** | 按 Crate、模块文件、双数据库 CI、Mock HF/Xet 测试夹具与并发压测门禁拆解的逐项可执行研发 Checklist |
 
 ---

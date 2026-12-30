@@ -283,7 +283,7 @@ priority = 100
 
 ### 5.2 模式 B：IDC 生产高可用模式（IDC Production HA Mode）
 
-**适用场景**：拥有数十至数百台 8 卡 H100/H200/A800 节点的核心算力机房（如 `readyidc`、`datazone`、`ais-c1`），要求无单点故障（SPOF）、百 Gbps 级横向扩展聚合带宽与 PB 级模型库容量。
+**适用场景**：拥有数十至数百台 8 卡 H100/H200/A800 节点的核心算力集群（例如模拟多区域站点 `dc-east`、`dc-west`、`dc-global`），要求无单点故障（SPOF）、百 Gbps 级横向扩展聚合带宽与 PB 级模型库容量。
 
 ```mermaid
 flowchart TB

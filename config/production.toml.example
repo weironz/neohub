@@ -1,0 +1,40 @@
+# NeoHub 生产高可用模式配置示例（PostgreSQL 16 + RustFS/S3 + 本地 NVMe 二级热缓存）
+# 复制为 config/production.toml，敏感凭据优先通过环境变量注入（见 .env.example）
+
+[server]
+site_id = "dc-east"
+data_listen = "0.0.0.0:8080"
+admin_listen = "0.0.0.0:9090"
+
+[database]
+# 生产中可通过 DATABASE_URL 环境变量覆盖
+url = "postgres://neohub:CHANGE_ME@postgres:5432/neohub"
+max_connections = 64
+
+[storage]
+backend = "s3"
+s3_endpoint = "http://rustfs:9000"
+s3_bucket = "neohub-cas"
+s3_region = "us-east-1"
+local_cache_dir = "/data/neohub/cache"
+local_cache_max_bytes = 1099511627776 # 1 TiB
+enable_s3_presigned_redirect = false
+
+[[upstreams]]
+name = "peer-hub-primary"
+kind = "neohub"
+endpoint = "http://neohub.dc-global.internal:8080"
+priority = 200
+enabled = false
+
+[[upstreams]]
+name = "modelscope-cn"
+kind = "modelscope"
+endpoint = "https://modelscope.cn"
+priority = 150
+
+[[upstreams]]
+name = "hf-global"
+kind = "huggingface"
+endpoint = "https://huggingface.co"
+priority = 100
