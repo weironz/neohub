@@ -2,6 +2,8 @@ pub mod rpc;
 pub mod ui;
 
 #[cfg(feature = "server")]
+mod metrics;
+#[cfg(feature = "server")]
 mod server;
 
 #[cfg(feature = "server")]

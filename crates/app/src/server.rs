@@ -43,9 +43,18 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         storage_backend: state.cas.backend_name().to_string(),
     };
 
+    crate::metrics::init_metrics(&cfg.server.site_id, state.cas.backend_name());
+
     let hf_router = neohub_hf_api::router()
         .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn(
+            crate::metrics::http_metrics_middleware,
+        ))
         .layer(TraceLayer::new_for_http())
+        .with_state(state.clone());
+
+    let metrics_router = Router::new()
+        .route("/metrics", get(crate::metrics::handle_metrics))
         .with_state(state.clone());
 
     let ui_cfg = ServeConfig::new();
@@ -61,6 +70,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
                 move || async move { Json(health) }
             }),
         )
+        .merge(metrics_router)
         .merge(hf_router);
     let app = if has_public_dir {
         base_router.serve_dioxus_application(ui_cfg, App)

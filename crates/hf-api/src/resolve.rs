@@ -1,3 +1,4 @@
+use crate::auth;
 use crate::state::{hf_error_response, HfAppState};
 use crate::upstream_client::{normalize_commit_oid, quote_etag, strip_quotes};
 use axum::body::Body;
@@ -5,11 +6,12 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
+use neohub_db::repos::audit::NewAuditEvent;
 use neohub_db::repos::repositories::NewTreeEntry;
 use neohub_storage::{open_blob_stream, write_stream_verified, ByteRange};
 use neohub_types::{BlobState, NeoHubError, RepoKind, Result, SyncMode};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 pub async fn handle_model_resolve(
@@ -116,12 +118,86 @@ async fn resolve_inner(
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Result<Response> {
+    let started = Instant::now();
     let file_path = file_path.trim_start_matches('/');
     let range_str = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let full_repo = format!("{ns}/{repo_name}");
 
-    // 1. Check local DB for cached/hosted blob first (fast path — zero upstream roundtrips!)
+    // 0. Authenticate & authorize read access BEFORE serving CAS or touching upstream.
+    let auth_ctx = auth::extract_auth(state, req_headers).await?;
     let existing_repo = state.db.repos().get_by_ns_name(ns, kind, repo_name).await?;
+    auth::authorize_read(state, &auth_ctx, ns, existing_repo.as_ref()).await?;
+
+    let resp = resolve_authorized(
+        state,
+        kind,
+        ns,
+        repo_name,
+        rev_name,
+        file_path,
+        range_str,
+        is_head,
+        existing_repo,
+        &full_repo,
+    )
+    .await?;
+
+    if !is_head {
+        let mode = resp
+            .headers()
+            .get("x-neohub-cache")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let bytes = resp
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let status_code = resp.status().as_u16() as i32;
+        let duration_ms = started.elapsed().as_millis() as i64;
+        let db_audit = state.db.clone();
+        let ns_c = ns.to_string();
+        let repo_c = repo_name.to_string();
+        let rev_c = rev_name.to_string();
+        let fp_c = file_path.to_string();
+        tokio::spawn(async move {
+            let _ = db_audit
+                .audit()
+                .record(NewAuditEvent {
+                    actor_user_id: auth_ctx.actor_user_id(),
+                    actor_token_prefix: auth_ctx.token_prefix,
+                    client_ip: auth_ctx.client_ip,
+                    action: "repo.pull".to_string(),
+                    project_name: Some(ns_c),
+                    repo_name: Some(repo_c),
+                    revision_ref: Some(rev_c),
+                    bytes_transferred: bytes,
+                    cache_hit_mode: mode,
+                    status_code,
+                    duration_ms,
+                    detail: serde_json::json!({ "file_path": fp_c }),
+                })
+                .await;
+        });
+    }
+    Ok(resp)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_authorized(
+    state: &HfAppState,
+    kind: RepoKind,
+    ns: &str,
+    repo_name: &str,
+    rev_name: &str,
+    file_path: &str,
+    range_str: Option<&str>,
+    is_head: bool,
+    existing_repo: Option<neohub_types::Repository>,
+    full_repo: &str,
+) -> Result<Response> {
+    // 1. Check local DB for cached/hosted blob first (fast path — zero upstream roundtrips!)
     if let Some(repo) = &existing_repo {
         if let Some(rev) = state.db.repos().get_revision(repo.id, rev_name).await? {
             if let Some(entry) = state.db.repos().get_tree_entry(rev.id, file_path).await? {
@@ -218,7 +294,7 @@ async fn resolve_inner(
             .resolve_file(
                 up,
                 kind,
-                &full_repo,
+                full_repo,
                 rev_name,
                 file_path,
                 if is_head { range_str } else { None },
@@ -321,7 +397,7 @@ async fn resolve_inner(
                 drop(upstream_resp.stream);
                 let upstream_client = state.upstream.clone();
                 let up_clone = up.clone();
-                let full_repo_c = full_repo.clone();
+                let full_repo_c = full_repo.to_string();
                 let rev_c = rev_name.to_string();
                 let path_c = file_path.to_string();
                 let site_id_c = state.config.server.site_id.clone();

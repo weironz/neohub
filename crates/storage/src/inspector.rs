@@ -1,8 +1,12 @@
-use neohub_types::{format_params, ModelInspectMeta, NeoHubError, Result};
+use crate::{read_small_blob, CasStore};
+use neohub_db::Database;
+use neohub_types::{format_params, BlobState, ModelInspectMeta, NeoHubError, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use tracing::warn;
+use uuid::Uuid;
 
 pub const MAX_SAFETENSORS_HEADER_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB anti-bomb cap
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
@@ -364,6 +368,70 @@ fn skip_gguf_array<R: Read + Seek>(r: &mut R, elem_type: u32, len: u64) -> Resul
             "unsupported GGUF array element type {elem_type}"
         ))),
     }
+}
+
+/// Run the pure-Rust `safetensors` / `GGUF` inspector on all ready files of `revision_id`
+/// and store the extracted architecture & VRAM sizing metadata in `repositories.model_meta`.
+pub async fn inspect_and_save_model_meta(
+    db: &Database,
+    cas: &CasStore,
+    repo_id: Uuid,
+    revision_id: Uuid,
+) -> Result<()> {
+    let entries = db.repos().list_tree_entries(revision_id).await?;
+    let mut config_json: Option<Value> = None;
+    let mut index_json: Option<Value> = None;
+    let mut shard_stats: Vec<ShardTensorStats> = Vec::new();
+    let mut gguf_meta = None;
+
+    for e in &entries {
+        if e.storage_state != Some(BlobState::Ready) {
+            continue;
+        }
+        let lower = e.file_path.to_ascii_lowercase();
+        if lower == "config.json" {
+            if let Ok(b) = read_small_blob(cas, &e.blob_sha256, 2 * 1024 * 1024).await {
+                config_json = serde_json::from_slice(&b).ok();
+            }
+        } else if lower.ends_with("safetensors.index.json") {
+            if let Ok(b) = read_small_blob(cas, &e.blob_sha256, 16 * 1024 * 1024).await {
+                index_json = serde_json::from_slice(&b).ok();
+            }
+        } else if lower.ends_with(".safetensors") {
+            if let Ok(Some(path)) = cas.local_blob_path(&e.blob_sha256) {
+                match inspect_safetensors_file(&path) {
+                    Ok(st) => shard_stats.push(st),
+                    Err(err) => {
+                        warn!(file = %e.file_path, error = %err, "safetensors inspect failed")
+                    }
+                }
+            }
+        } else if lower.ends_with(".gguf") && gguf_meta.is_none() {
+            if let Ok(Some(path)) = cas.local_blob_path(&e.blob_sha256) {
+                match inspect_gguf_file(&path) {
+                    Ok(m) => gguf_meta = Some(m),
+                    Err(err) => warn!(file = %e.file_path, error = %err, "gguf inspect failed"),
+                }
+            }
+        }
+    }
+
+    let meta = if let Some(m) = gguf_meta {
+        m
+    } else if !shard_stats.is_empty() || index_json.is_some() {
+        let count = (!shard_stats.is_empty()).then_some(shard_stats.len() as u32);
+        aggregate_safetensors_meta(
+            &shard_stats,
+            config_json.as_ref(),
+            index_json.as_ref(),
+            count,
+        )
+    } else {
+        return Ok(());
+    };
+
+    db.repos().update_model_meta(repo_id, &meta).await?;
+    Ok(())
 }
 
 #[cfg(test)]

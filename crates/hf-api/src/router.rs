@@ -1,12 +1,36 @@
+use crate::auth;
+use crate::lfs;
 use crate::metadata;
 use crate::resolve;
 use crate::state::HfAppState;
-use axum::routing::{get, post};
+use crate::upload;
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 
 pub fn router() -> Router<HfAppState> {
     Router::new()
         .route("/api/validate-yaml", post(metadata::handle_validate_yaml))
+        .route("/api/whoami-v2", get(auth::handle_whoami))
+        // Repo lifecycle & upload APIs
+        .route("/api/repos/create", post(upload::handle_create_repo))
+        .route("/api/repos/delete", delete(upload::handle_delete_repo))
+        .route(
+            "/api/{repo_type}/{ns}/{repo}/preupload/{rev}",
+            post(upload::handle_preupload),
+        )
+        .route(
+            "/api/{repo_type}/{ns}/{repo}/commit/{rev}",
+            post(upload::handle_commit),
+        )
+        // Internal HMAC-signed LFS streaming endpoints
+        .route(
+            "/api/internal/lfs/objects/{oid}",
+            put(lfs::handle_lfs_put).get(lfs::handle_lfs_get),
+        )
+        .route(
+            "/api/internal/lfs/verify/{oid}",
+            post(lfs::handle_lfs_verify),
+        )
         // Listing & metadata endpoints
         .route("/api/{repo_type}", get(metadata::handle_list_repos))
         .route(
@@ -40,6 +64,19 @@ pub fn router() -> Router<HfAppState> {
         .route(
             "/api/{repo_type}/{ns}/{repo}/commits/{rev}",
             get(metadata::handle_commits),
+        )
+        // Git LFS Batch API (static literal prefixes avoid Axum 0.8 matchit conflicts)
+        .route(
+            "/datasets/{ns}/{repo}/info/lfs/objects/batch",
+            post(lfs::handle_dataset_lfs_batch),
+        )
+        .route(
+            "/spaces/{ns}/{repo}/info/lfs/objects/batch",
+            post(lfs::handle_space_lfs_batch),
+        )
+        .route(
+            "/{ns}/{repo}/info/lfs/objects/batch",
+            post(lfs::handle_model_lfs_batch),
         )
         // Download hot path (static literal prefixes avoid Axum 0.8 matchit conflicts)
         .route(

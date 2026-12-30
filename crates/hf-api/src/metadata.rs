@@ -1,7 +1,8 @@
+use crate::auth;
 use crate::state::{hf_error_response, HfAppState};
 use crate::upstream_client::normalize_commit_oid;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
@@ -36,14 +37,32 @@ pub async fn handle_validate_yaml() -> Response {
     Json(json!({ "errors": [], "warnings": [] })).into_response()
 }
 
+async fn check_repo_read_auth(
+    state: &HfAppState,
+    headers: &HeaderMap,
+    kind: RepoKind,
+    ns: &str,
+    repo: &str,
+) -> Result<Option<neohub_types::Repository>> {
+    let auth_ctx = auth::extract_auth(state, headers).await?;
+    let existing = state.db.repos().get_by_ns_name(ns, kind, repo).await?;
+    auth::authorize_read(state, &auth_ctx, ns, existing.as_ref()).await?;
+    Ok(existing)
+}
+
 pub async fn handle_list_repos(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path(repo_type_s): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> Response {
     let kind = match RepoKind::from_str(&repo_type_s) {
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
+    };
+    let auth_ctx = match auth::extract_auth(&state, &headers).await {
+        Ok(a) => a,
+        Err(e) => return hf_error_response(e),
     };
     match state
         .db
@@ -52,21 +71,22 @@ pub async fn handle_list_repos(
         .await
     {
         Ok(repos) => {
-            let items: Vec<HfRepoListItem> = repos
-                .into_iter()
-                .map(|r| {
-                    let full = format!("{}/{}", r.project_name, r.name);
-                    HfRepoListItem {
-                        id: full.clone(),
-                        model_id: (kind == RepoKind::Model).then_some(full),
-                        private: r.is_private,
-                        downloads: r.download_count,
-                        likes: 0,
-                        trending_score: 0,
-                        tags: vec![],
-                    }
-                })
-                .collect();
+            let mut items = Vec::new();
+            for r in repos {
+                if !auth::can_read_repo(&state, &auth_ctx, &r).await {
+                    continue;
+                }
+                let full = format!("{}/{}", r.project_name, r.name);
+                items.push(HfRepoListItem {
+                    id: full.clone(),
+                    model_id: (kind == RepoKind::Model).then_some(full),
+                    private: r.is_private,
+                    downloads: r.download_count,
+                    likes: 0,
+                    trending_score: 0,
+                    tags: vec![],
+                });
+            }
             Json(items).into_response()
         }
         Err(e) => hf_error_response(e),
@@ -75,6 +95,7 @@ pub async fn handle_list_repos(
 
 pub async fn handle_repo_info(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo)): Path<(String, String, String)>,
     Query(q): Query<InfoQuery>,
 ) -> Response {
@@ -82,6 +103,9 @@ pub async fn handle_repo_info(
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_repo_info(&state, kind, &ns, &repo, None, q.blobs.unwrap_or(false)).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => hf_error_response(e),
@@ -90,6 +114,7 @@ pub async fn handle_repo_info(
 
 pub async fn handle_repo_info_revision(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev)): Path<(String, String, String, String)>,
     Query(q): Query<InfoQuery>,
 ) -> Response {
@@ -97,6 +122,9 @@ pub async fn handle_repo_info_revision(
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_repo_info(
         &state,
         kind,
@@ -114,6 +142,7 @@ pub async fn handle_repo_info_revision(
 
 pub async fn handle_tree_root(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev)): Path<(String, String, String, String)>,
     Query(q): Query<TreeQuery>,
 ) -> Response {
@@ -121,6 +150,9 @@ pub async fn handle_tree_root(
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_tree(
         &state,
         kind,
@@ -140,6 +172,7 @@ pub async fn handle_tree_root(
 
 pub async fn handle_tree_path(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev, sub_path)): Path<(String, String, String, String, String)>,
     Query(q): Query<TreeQuery>,
 ) -> Response {
@@ -147,6 +180,9 @@ pub async fn handle_tree_path(
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_tree(
         &state,
         kind,
@@ -171,6 +207,7 @@ pub struct PathsInfoRequest {
 
 pub async fn handle_paths_info(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev)): Path<(String, String, String, String)>,
     Json(req): Json<PathsInfoRequest>,
 ) -> Response {
@@ -178,6 +215,9 @@ pub async fn handle_paths_info(
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_tree(&state, kind, &ns, &repo, &rev, "", true, false).await {
         Ok(entries) => {
             let wanted: std::collections::HashSet<&str> = req
@@ -197,12 +237,16 @@ pub async fn handle_paths_info(
 
 pub async fn handle_treesize(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev)): Path<(String, String, String, String)>,
 ) -> Response {
     let kind = match RepoKind::from_str(&repo_type_s) {
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
+    if let Err(e) = check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        return hf_error_response(e);
+    }
     match build_tree(&state, kind, &ns, &repo, &rev, "", true, false).await {
         Ok(entries) => {
             let size: i64 = entries.iter().map(|e| e.size).sum();
@@ -218,21 +262,19 @@ pub async fn handle_treesize(
 
 pub async fn handle_refs(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo)): Path<(String, String, String)>,
 ) -> Response {
     let kind = match RepoKind::from_str(&repo_type_s) {
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
-    let Some(r) = state
-        .db
-        .repos()
-        .get_by_ns_name(&ns, kind, &repo)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return hf_error_response(NeoHubError::NotFound(format!("{ns}/{repo} not found")));
+    let r = match check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return hf_error_response(NeoHubError::NotFound(format!("{ns}/{repo} not found")))
+        }
+        Err(e) => return hf_error_response(e),
     };
     let revs = state
         .db
@@ -258,21 +300,19 @@ pub async fn handle_refs(
 
 pub async fn handle_commits(
     State(state): State<HfAppState>,
+    headers: HeaderMap,
     Path((repo_type_s, ns, repo, rev)): Path<(String, String, String, String)>,
 ) -> Response {
     let kind = match RepoKind::from_str(&repo_type_s) {
         Ok(k) => k,
         Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
     };
-    let Some(r) = state
-        .db
-        .repos()
-        .get_by_ns_name(&ns, kind, &repo)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return hf_error_response(NeoHubError::NotFound(format!("{ns}/{repo} not found")));
+    let r = match check_repo_read_auth(&state, &headers, kind, &ns, &repo).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return hf_error_response(NeoHubError::NotFound(format!("{ns}/{repo} not found")))
+        }
+        Err(e) => return hf_error_response(e),
     };
     let Some(rv) = state
         .db

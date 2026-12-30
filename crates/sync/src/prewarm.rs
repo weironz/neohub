@@ -3,12 +3,8 @@ use neohub_db::repos::repositories::NewTreeEntry;
 use neohub_hf_api::metadata::parse_upstream_tree;
 use neohub_hf_api::upstream_client::{normalize_commit_oid, strip_quotes};
 use neohub_hf_api::HfAppState;
-use neohub_storage::{
-    aggregate_safetensors_meta, inspect_gguf_file, inspect_safetensors_file, read_small_blob,
-    write_stream_verified, ShardTensorStats,
-};
+use neohub_storage::write_stream_verified;
 use neohub_types::{BlobState, NeoHubError, RepoKind, Result, SyncJob, SyncMode};
-use serde_json::Value;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -236,58 +232,5 @@ pub async fn inspect_and_save_model_meta(
     repo_id: Uuid,
     revision_id: Uuid,
 ) -> Result<()> {
-    let entries = state.db.repos().list_tree_entries(revision_id).await?;
-    let mut config_json: Option<Value> = None;
-    let mut index_json: Option<Value> = None;
-    let mut shard_stats: Vec<ShardTensorStats> = Vec::new();
-    let mut gguf_meta = None;
-
-    for e in &entries {
-        if e.storage_state != Some(BlobState::Ready) {
-            continue;
-        }
-        let lower = e.file_path.to_ascii_lowercase();
-        if lower == "config.json" {
-            if let Ok(b) = read_small_blob(&state.cas, &e.blob_sha256, 2 * 1024 * 1024).await {
-                config_json = serde_json::from_slice(&b).ok();
-            }
-        } else if lower.ends_with("safetensors.index.json") {
-            if let Ok(b) = read_small_blob(&state.cas, &e.blob_sha256, 16 * 1024 * 1024).await {
-                index_json = serde_json::from_slice(&b).ok();
-            }
-        } else if lower.ends_with(".safetensors") {
-            if let Ok(Some(path)) = state.cas.local_blob_path(&e.blob_sha256) {
-                match inspect_safetensors_file(&path) {
-                    Ok(st) => shard_stats.push(st),
-                    Err(err) => {
-                        warn!(file = %e.file_path, error = %err, "safetensors inspect failed")
-                    }
-                }
-            }
-        } else if lower.ends_with(".gguf") && gguf_meta.is_none() {
-            if let Ok(Some(path)) = state.cas.local_blob_path(&e.blob_sha256) {
-                match inspect_gguf_file(&path) {
-                    Ok(m) => gguf_meta = Some(m),
-                    Err(err) => warn!(file = %e.file_path, error = %err, "gguf inspect failed"),
-                }
-            }
-        }
-    }
-
-    let meta = if let Some(m) = gguf_meta {
-        m
-    } else if !shard_stats.is_empty() || index_json.is_some() {
-        let count = (!shard_stats.is_empty()).then_some(shard_stats.len() as u32);
-        aggregate_safetensors_meta(
-            &shard_stats,
-            config_json.as_ref(),
-            index_json.as_ref(),
-            count,
-        )
-    } else {
-        return Ok(());
-    };
-
-    state.db.repos().update_model_meta(repo_id, &meta).await?;
-    Ok(())
+    neohub_storage::inspect_and_save_model_meta(&state.db, &state.cas, repo_id, revision_id).await
 }

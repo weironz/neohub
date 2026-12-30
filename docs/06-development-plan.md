@@ -19,7 +19,7 @@ flowchart LR
 | **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub --version` 与 `/healthz` 可启动 | `[x]` 已完成 |
 | **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[x]` 已完成 |
 | **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[x]` 已完成 |
-| **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[ ]` 待开发 |
+| **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[x]` 已完成 |
 | **M4 · 多站点协同与交付** | 多上游自动 Failover、跨机房断点续传复制、离线 Bundle 导出导入、`/api/v1/admin/*` 全套接口、Docker/Compose 发行包与 `NeoStor` 联调 | 生产多架构容器镜像、开箱即用 Compose 模板，以及与 `NeoStor` 模拟三站点（`dc-east` / `dc-west` / `dc-global`）联动验收 | `[ ]` 待开发 |
 
 ---
@@ -112,23 +112,23 @@ flowchart LR
 > 对齐设计文档：[03. RBAC 与 Token 表结构](03-database-dual-backend.md) · [04. LFS 与 Commit 上传协议](04-storage-and-hf-protocol.md) · [05. Prometheus 指标契约](05-neostor-integration-and-roadmap.md)
 
 #### 1. 代码模块与文件清单
-- [ ] **`crates/hf-api/src/auth.rs`（多租户认证与细粒度授权中间件）**：
+- [x] **`crates/hf-api/src/auth.rs`（多租户认证与细粒度授权中间件）**：
   - 实现 `GET /api/whoami-v2`、本地用户密码（`argon2id`）登录会话与 `nh_` 前缀 Scoped Access Token（仅存 `SHA-256` 哈希，支持过期时间、公开缓存读取开关与按 `project` 绑定的 `read`/`write` 权限矩阵）。
   - 区分公开仓库（匿名或持 `public_proxy_read` Token 可读）与私有 Project（严格校验 `project_members` 四级角色：`viewer` / `developer` / `maintainer` / `admin` 及配额 `quota_bytes`）。
-- [ ] **`crates/hf-api/src/upload.rs`（完整 Hugging Face 私有推送协议栈）**：
+- [x] **`crates/hf-api/src/upload.rs`（完整 Hugging Face 私有推送协议栈）**：
   - `POST /api/repos/create` & `DELETE /api/repos/delete`：命名空间仓库生命周期管理。
   - `POST /api/{models,datasets}/{ns}/{repo}/preupload/{rev}`：根据文件体积与扩展名自动决策 `uploadMode: "lfs" | "regular"`。
   - `POST /{ns}/{repo}.git/info/lfs/objects/batch`（Git LFS Batch API）：校验 CAS 中是否已存在相同 `(oid, size)`——**若已存在则直接省略 `actions.upload` 实现跨租户/跨版本秒传去重**；若不存在则签发带 HMAC 时效签名的内部流式上传 URL。
   - `PUT /api/internal/lfs/objects/{oid}`：零缓冲流式写入 `staging`、边收边算 `SHA-256` 与模型头元数据，摘要不符立刻拒绝并清理临时文件。
   - `POST /api/{models,datasets}/{ns}/{repo}/commit/{rev}`：流式解析 `application/x-ndjson`（`header`、`file` base64/utf-8、`lfsFile` 指针、`deletedFile`），在数据库单事务内基于父 Commit 树生成新不可变 `commit_oid` 并推进分支引用。
-- [ ] **可观测性与控制台扩展**：
+- [x] **可观测性与控制台扩展**：
   - `crates/app/src/metrics.rs`：暴露完整 OpenMetrics `/metrics`（`neohub_cache_hit_bytes_total`、`neohub_upstream_fetch_bytes_total`、`neohub_active_transfers`、`neohub_storage_used_bytes`、`neohub_singleflight_coalesced_total` 等）。
   - `Dioxus` 控制台新增 **项目管理（Projects & Members）**、**访问令牌管理（Scoped Tokens）** 与 **安全审计日志（Audit Logs）** 页面。
 
 #### 2. M3 验收门禁（DoD）
-- [ ] 使用官方 `huggingface_hub` Python `HfApi` 执行 `create_repo(private=True)` → `upload_folder()`（含普通 JSON/Markdown 与 LFS 大权重文件）→ `snapshot_download()` 往返全绿；
-- [ ] 上传一份与已缓存基础模型共享 90% 分片、仅新增 LoRA/部分微调层的新版本，断言已存在分片触发 LFS Batch 秒传（零重复字节上传）；
-- [ ] 越权测试：无权限 Token 读取/写入他人私有 Project 严格返回 `401/403` 并记录 `audit_events`。
+- [x] 使用官方 `huggingface_hub` Python `HfApi` 执行 `create_repo(private=True)` → `upload_folder()`（含普通 JSON/Markdown 与 LFS 大权重文件）→ `snapshot_download()` 往返全绿；
+- [x] 上传一份与已缓存基础模型共享 90% 分片、仅新增 LoRA/部分微调层的新版本，断言已存在分片触发 LFS Batch 秒传（零重复字节上传）；
+- [x] 越权测试：无权限 Token 读取/写入他人私有 Project 严格返回 `401/403` 并记录 `audit_events`。
 
 ---
 

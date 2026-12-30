@@ -1,7 +1,10 @@
+pub mod auth;
+pub mod lfs;
 pub mod metadata;
 pub mod resolve;
 pub mod router;
 pub mod state;
+pub mod upload;
 pub mod upstream_client;
 
 pub use router::router;

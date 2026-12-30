@@ -513,3 +513,168 @@ pub async fn fetch_tokens() -> Result<Vec<TokenSummaryDto>, ServerFnError> {
         unreachable!()
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectInput {
+    pub name: String,
+    pub display_name: String,
+    pub visibility: String,
+    pub kind: String,
+    pub quota_gb: Option<u64>,
+}
+
+#[post("/api/ui/project-create")]
+pub async fn create_project_rpc(input: CreateProjectInput) -> Result<Project, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use std::str::FromStr;
+        let ctx = get_ctx()?;
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(ServerFnError::new("namespace cannot be empty"));
+        }
+        let vis = neohub_types::ProjectVisibility::from_str(&input.visibility)
+            .unwrap_or(neohub_types::ProjectVisibility::Private);
+        let kind = neohub_types::ProjectKind::from_str(&input.kind)
+            .unwrap_or(neohub_types::ProjectKind::Hosted);
+        let quota_bytes = input
+            .quota_gb
+            .map(|g| (g as i64).saturating_mul(1024 * 1024 * 1024));
+        let display = if input.display_name.trim().is_empty() {
+            name
+        } else {
+            input.display_name.trim()
+        };
+        ctx.state
+            .db
+            .projects()
+            .create_or_get(name, display, vis, kind, quota_bytes)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTokenInput {
+    pub name: String,
+    pub ttl_hours: Option<u64>,
+    pub is_admin: bool,
+    pub public_proxy_read: bool,
+    pub projects_spec: String,
+}
+
+#[post("/api/ui/token-create")]
+pub async fn create_token_rpc(
+    input: CreateTokenInput,
+) -> Result<neohub_types::IssueTokenResponse, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(ServerFnError::new("token name cannot be empty"));
+        }
+        let mut projects = std::collections::BTreeMap::new();
+        for part in input.projects_spec.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((ns, perms_s)) = trimmed.split_once(':') {
+                let perms: Vec<String> = perms_s
+                    .split(',')
+                    .map(|p| p.trim().to_ascii_lowercase())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if !ns.trim().is_empty() && !perms.is_empty() {
+                    projects.insert(ns.trim().to_string(), perms);
+                }
+            }
+        }
+        let scopes = if input.is_admin {
+            neohub_types::TokenScopes::admin()
+        } else {
+            neohub_types::TokenScopes {
+                is_admin: false,
+                public_proxy_read: input.public_proxy_read,
+                global: vec![],
+                projects,
+            }
+        };
+        let tag = if input.is_admin { "a" } else { "w" };
+        let (plaintext, prefix, sha256) = neohub_hf_api::auth::generate_token(tag);
+        let expires_at = input
+            .ttl_hours
+            .filter(|&h| h > 0)
+            .map(|h| chrono::Utc::now() + chrono::Duration::hours(h as i64));
+        let rec = ctx
+            .state
+            .db
+            .auth()
+            .create_token(None, name, &prefix, &sha256, &scopes, expires_at)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let _ = ctx
+            .state
+            .db
+            .audit()
+            .record(neohub_db::repos::audit::NewAuditEvent {
+                actor_token_prefix: Some(prefix.clone()),
+                action: "token.issue".to_string(),
+                status_code: 201,
+                detail: serde_json::json!({ "name": rec.name, "is_admin": input.is_admin }),
+                ..Default::default()
+            })
+            .await;
+        Ok(neohub_types::IssueTokenResponse {
+            id: rec.id,
+            name: rec.name,
+            token_prefix: rec.token_prefix,
+            token: plaintext,
+            expires_at: rec.expires_at,
+            created_at: rec.created_at,
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/token-revoke")]
+pub async fn revoke_token_rpc(token_id: String) -> Result<bool, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let id = Uuid::parse_str(&token_id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let ok = ctx
+            .state
+            .db
+            .auth()
+            .delete_token(id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        if ok {
+            let _ = ctx
+                .state
+                .db
+                .audit()
+                .record(neohub_db::repos::audit::NewAuditEvent {
+                    action: "token.revoke".to_string(),
+                    status_code: 200,
+                    detail: serde_json::json!({ "token_id": id }),
+                    ..Default::default()
+                })
+                .await;
+        }
+        Ok(ok)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
