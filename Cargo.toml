@@ -36,7 +36,7 @@ futures = "0.3"
 dioxus = { version = "0.7", default-features = false }
 
 # Database (PostgreSQL + SQLite dual backend)
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite", "uuid", "chrono", "json", "migrate"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite", "uuid", "chrono", "json", "migrate", "macros"] }
 
 # Unified storage (FS + S3)
 opendal = { version = "0.52", features = ["services-fs", "services-s3"] }

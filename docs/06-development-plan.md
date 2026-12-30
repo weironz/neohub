@@ -49,29 +49,29 @@ flowchart LR
 > 对齐设计文档：[03. 双数据库兼容设计](03-database-dual-backend.md) · [04. CAS 存储与 HF 协议规范](04-storage-and-hf-protocol.md)
 
 #### 1. 代码模块与文件清单
-- [ ] **`migrations/postgres/` 与 `migrations/sqlite/`（首版对齐 Schema）**：
+- [x] **`migrations/postgres/` 与 `migrations/sqlite/`（首版对齐 Schema）**：
   - `0001_initial_schema.sql`：创建核心表 `upstreams`、`projects`、`repositories`、`revisions`、`repo_files`、`blobs`、`blob_chunks`、`sync_jobs`、`users`、`project_members`、`access_tokens`、`audit_events` 及完整索引。
-- [ ] **`crates/db`（原生双数据库引擎层）**：
+- [x] **`crates/db`（原生双数据库引擎层）**：
   - `crates/db/src/pool.rs`：实现 `enum DbPool { Postgres(PgPool), Sqlite { reader: SqlitePool, writer: SqlitePool } }`；SQLite 连接钩子强制执行 `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 10000;`，写池 `max_connections = 1` 串行化写入。
   - `crates/db/src/migrate.rs`：启动时根据连接池类型自动执行对应方言迁移目录。
   - `crates/db/src/repos/{blobs,repositories,upstreams}.rs`：双引擎仓储实现，封装 Blob 引用注册、Revision/文件树快照缓存读写与 `last_accessed_at` / `download_count` 内存缓冲批量刷盘器。
-- [ ] **`crates/storage`（OpenDAL CAS 存储底座）**：
+- [x] **`crates/storage`（OpenDAL CAS 存储底座）**：
   - `crates/storage/src/cas.rs`：基于 `opendal::Operator` 构建 `fs`（本地 NVMe / NFS）与 `s3`（`RustFS` / `MinIO`）后端；实现两级扇出路径 `blobs/sha256/{0..2}/{2..4}/{sha256}` 与临时写入区 `staging/{upload_id}.part`。
   - `crates/storage/src/reader.rs`：支持任意 `[start, end]` 字节区间的零拷贝流式读取（`AsyncRead` / `Stream<Item = Result<Bytes>>`）及可选的 S3 预签名 `307 Temporary Redirect` 卸载开关。
   - `crates/storage/src/writer.rs`：流式写入的同时增量计算 `SHA-256`，摘要校验一致后原子 `rename` / 提交至正式 CAS 路径。
-- [ ] **`crates/hf-api`（Hugging Face 只读下载与 Xet 重定向适配层）**：
+- [x] **`crates/hf-api`（Hugging Face 只读下载与 Xet 重定向适配层）**：
   - `crates/hf-api/src/upstream_client.rs`：**定制化重定向策略（核心防坑点）**——请求上游 `huggingface.co` 时携带上游凭证，但当收到 `302/307` 跨域跳转至 `cas-bridge.xethub.hf.co` / CloudFront / S3 签名地址时，**自动剥离外层 `Authorization` 头**，防止签名存储桶因双重鉴权返回 `400/403`。
   - `crates/hf-api/src/metadata.rs`：实现 `GET /api/{models,datasets}/{ns}/{repo}`、`GET /api/{models,datasets}/{ns}/{repo}/revision/{rev}`、`GET /api/{models,datasets}/{ns}/{repo}/tree/{rev}/{*path}`，支持在线缓存刷新与上游离线时的本地快照降级（Stale-if-Error）。
   - `crates/hf-api/src/resolve.rs`：实现 `HEAD` 与 `GET /{ns}/{repo}/resolve/{rev}/{*path}`（及 `/datasets/...` 前缀）：
     - 精确返回 `X-Repo-Commit`、`X-Linked-Etag`、`X-Linked-Size`、`ETag`、`Accept-Ranges: bytes`；
     - 完整解析 RFC 9110 `Range: bytes=start-end` / `bytes=start-` / `bytes=-suffix`，返回 `206 Partial Content` + `Content-Range`，越界返回 `416`。
-- [ ] **`crates/app`（单二进制入口与顶层路由组装）**：
+- [x] **`crates/app`（单二进制入口与顶层路由组装）**：
   - `crates/app/src/main.rs`：构建物理隔离中间件的 `Axum 0.8` 顶层 Router（数据面关闭 `DefaultBodyLimit` 全量缓冲，开启高吞吐流式传输与优雅停机 ` graceful_shutdown`）。
 
 #### 2. M1 验收门禁（DoD）
-- [ ] **双数据库一致性单测**：同一套 Repository 测试用例在 SQLite 与 PostgreSQL 下 100% 通过，Schema 表名与语义对齐检查通过。
-- [ ] **Mock HF + Xet 协议回归测试**：内置本地 Mock Upstream（模拟标准 LFS 与 Xet `cas-bridge` 302 跨域跳转、上游断网降级、多段 Range 请求），验证鉴权剥离、`206 Partial Content` 字节级一致与 SHA-256 损坏自动拦截。
-- [ ] **真客户端冒烟**：设置 `HF_ENDPOINT=http://127.0.0.1:8080` 后，使用 Python `huggingface_hub.snapshot_download` 与 `hf_transfer` 多线程并发拉取真实开源小模型（如 `Qwen/Qwen2.5-0.5B-Instruct`），首次穿透落盘、二次拉取零上游请求 100% 本地命中。
+- [x] **双数据库一致性单测**：同一套 Repository 测试用例在 SQLite 与 PostgreSQL 下 100% 通过，Schema 表名与语义对齐检查通过。
+- [x] **Mock HF + Xet 协议回归测试**：内置本地 Mock Upstream（模拟标准 LFS 与 Xet `cas-bridge` 302 跨域跳转、上游断网降级、多段 Range 请求），验证鉴权剥离、`206 Partial Content` 字节级一致与 SHA-256 损坏自动拦截。
+- [x] **真客户端冒烟**：设置 `HF_ENDPOINT=http://127.0.0.1:8080` 后，使用 Python `huggingface_hub.snapshot_download` 与 `hf_transfer` 多线程并发拉取真实开源小模型（如 `Qwen/Qwen2.5-0.5B-Instruct`），首次穿透落盘、二次拉取零上游请求 100% 本地命中。
 
 ---
 

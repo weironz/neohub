@@ -1,0 +1,401 @@
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use http::{HeaderMap, HeaderValue, StatusCode};
+use neohub_types::{NeoHubError, RepoKind, Result, Upstream, UpstreamKind};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, LOCATION, RANGE};
+use reqwest::{Client, Method, Response};
+use serde_json::Value;
+use std::time::Duration;
+use tracing::debug;
+use url::Url;
+
+const MAX_REDIRECTS: usize = 10;
+
+/// Captured upstream metadata from hop-1 (e.g. huggingface.co before 302 to cas-bridge.xethub.hf.co).
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedUpstreamMeta {
+    pub status: StatusCode,
+    pub commit_oid: Option<String>,
+    pub linked_etag: Option<String>,
+    pub linked_size: Option<u64>,
+    pub content_type: Option<String>,
+    pub content_length: Option<u64>,
+    pub content_range: Option<String>,
+    pub etag: Option<String>,
+    pub final_url: String,
+    pub auth_stripped_on_redirect: bool,
+}
+
+pub struct UpstreamStreamResponse {
+    pub meta: ResolvedUpstreamMeta,
+    pub stream: Option<BoxStream<'static, std::result::Result<Bytes, reqwest::Error>>>,
+}
+
+#[derive(Clone)]
+pub struct UpstreamClient {
+    http: Client,
+}
+
+impl Default for UpstreamClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UpstreamClient {
+    pub fn new() -> Self {
+        let http = Client::builder()
+            // Disable automatic redirect following so we can:
+            // 1. Capture X-Repo-Commit / X-Linked-Etag / X-Linked-Size on Hop 1
+            // 2. Strip Authorization on ANY cross-origin hop (Xet CAS-Bridge / CloudFront / S3)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .user_agent("neohub/0.1.0")
+            .build()
+            .expect("failed to build reqwest client");
+        Self { http }
+    }
+
+    pub fn http(&self) -> &Client {
+        &self.http
+    }
+
+    pub fn repo_api_url(
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        repo_path: &str,
+        suffix: &str,
+    ) -> String {
+        let base = upstream.endpoint_url.trim_end_matches('/');
+        match upstream.kind {
+            UpstreamKind::HuggingFace | UpstreamKind::NeoHub => {
+                format!("{base}/api/{}/{repo_path}{suffix}", repo_kind.api_segment())
+            }
+            UpstreamKind::ModelScope => {
+                format!("{base}/api/v1/models/{repo_path}{suffix}")
+            }
+        }
+    }
+
+    pub fn resolve_url(
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        repo_path: &str,
+        revision: &str,
+        file_path: &str,
+    ) -> String {
+        let base = upstream.endpoint_url.trim_end_matches('/');
+        let safe_path = file_path
+            .split('/')
+            .map(|seg| {
+                let mut out = String::with_capacity(seg.len());
+                for ch in seg.chars() {
+                    if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                        out.push(ch);
+                    } else {
+                        out.push_str(
+                            &percent_encoding::utf8_percent_encode(
+                                &ch.to_string(),
+                                percent_encoding::NON_ALPHANUMERIC,
+                            )
+                            .to_string(),
+                        );
+                    }
+                }
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        match upstream.kind {
+            UpstreamKind::HuggingFace | UpstreamKind::NeoHub => {
+                format!(
+                    "{base}/{}{repo_path}/resolve/{revision}/{safe_path}",
+                    repo_kind.url_prefix()
+                )
+            }
+            UpstreamKind::ModelScope => {
+                format!("{base}/{repo_path}/resolve/{revision}/{safe_path}")
+            }
+        }
+    }
+
+    pub async fn fetch_json(&self, url: &str, auth_token: Option<&str>) -> Result<Value> {
+        let mut req = self.http.get(url);
+        if let Some(tok) = auth_token {
+            if !tok.is_empty() {
+                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+            }
+        }
+        let resp = self
+            .follow_redirects_get(req, url, auth_token, None, false)
+            .await?;
+        let status = resp.0.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(NeoHubError::NotFound(format!("upstream 404: {url}")));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(NeoHubError::RateLimited(format!("upstream 429: {url}")));
+        }
+        if !status.is_success() {
+            return Err(NeoHubError::Upstream(format!(
+                "upstream returned HTTP {status} for {url}"
+            )));
+        }
+        resp.0
+            .json::<Value>()
+            .await
+            .map_err(|e| NeoHubError::Upstream(format!("invalid upstream JSON from {url}: {e}")))
+    }
+
+    pub async fn fetch_repo_info(
+        &self,
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        repo_path: &str,
+        revision: Option<&str>,
+    ) -> Result<Value> {
+        let suffix = match revision {
+            Some(rev) if !rev.is_empty() => format!("/revision/{rev}"),
+            _ => String::new(),
+        };
+        let url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
+        self.fetch_json(&url, upstream.auth_token_enc.as_deref())
+            .await
+    }
+
+    pub async fn fetch_tree(
+        &self,
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        repo_path: &str,
+        revision: &str,
+        recursive: bool,
+    ) -> Result<Value> {
+        let suffix = if recursive {
+            format!("/tree/{revision}?recursive=true&expand=true")
+        } else {
+            format!("/tree/{revision}")
+        };
+        let url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
+        self.fetch_json(&url, upstream.auth_token_enc.as_deref())
+            .await
+    }
+
+    /// Resolve a file via `HEAD` or `GET`, manually handling cross-origin redirects (Xet / CAS-Bridge / S3)
+    /// while capturing HF metadata headers on Hop 1 and stripping `Authorization` on cross-origin hops.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resolve_file(
+        &self,
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        repo_path: &str,
+        revision: &str,
+        file_path: &str,
+        range_header: Option<&str>,
+        is_head: bool,
+    ) -> Result<UpstreamStreamResponse> {
+        let url = Self::resolve_url(upstream, repo_kind, repo_path, revision, file_path);
+        let auth_token = upstream.auth_token_enc.as_deref();
+        let method = if is_head { Method::HEAD } else { Method::GET };
+
+        let mut req = self.http.request(method, &url);
+        if let Some(tok) = auth_token {
+            if !tok.is_empty() {
+                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+            }
+        }
+        if let Some(r) = range_header {
+            req = req.header(RANGE, r);
+        }
+
+        let (resp, mut meta) = self
+            .follow_redirects_get(req, &url, auth_token, range_header, is_head)
+            .await?;
+
+        let status = resp.status();
+        meta.status = status;
+        capture_meta_headers(resp.headers(), &mut meta);
+
+        if status == StatusCode::NOT_FOUND {
+            return Err(NeoHubError::NotFound(format!("upstream 404: {url}")));
+        }
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(NeoHubError::Upstream(format!(
+                "upstream auth error HTTP {status} for {url}"
+            )));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(NeoHubError::RateLimited(format!("upstream 429: {url}")));
+        }
+        if status == StatusCode::RANGE_NOT_SATISFIABLE {
+            return Err(NeoHubError::RangeNotSatisfiable {
+                total_size: meta.linked_size.unwrap_or(0),
+            });
+        }
+        if !status.is_success() {
+            return Err(NeoHubError::Upstream(format!(
+                "upstream returned HTTP {status} for {url}"
+            )));
+        }
+
+        let stream = if is_head {
+            None
+        } else {
+            Some(Box::pin(resp.bytes_stream()) as BoxStream<'static, _>)
+        };
+
+        Ok(UpstreamStreamResponse { meta, stream })
+    }
+
+    async fn follow_redirects_get(
+        &self,
+        initial_req: reqwest::RequestBuilder,
+        initial_url: &str,
+        auth_token: Option<&str>,
+        range_header: Option<&str>,
+        is_head: bool,
+    ) -> Result<(Response, ResolvedUpstreamMeta)> {
+        let mut current_url = Url::parse(initial_url).map_err(|e| {
+            NeoHubError::BadRequest(format!("invalid upstream url {initial_url}: {e}"))
+        })?;
+        let origin_host = current_url.host_str().map(|s| s.to_ascii_lowercase());
+        let origin_port = current_url.port_or_known_default();
+        let origin_scheme = current_url.scheme().to_ascii_lowercase();
+
+        let mut meta = ResolvedUpstreamMeta {
+            final_url: initial_url.to_string(),
+            ..Default::default()
+        };
+
+        let mut resp = initial_req.send().await.map_err(|e| {
+            NeoHubError::Upstream(format!("upstream request failed for {initial_url}: {e}"))
+        })?;
+
+        let mut same_origin = true;
+
+        for _hop in 0..MAX_REDIRECTS {
+            capture_meta_headers(resp.headers(), &mut meta);
+
+            if !resp.status().is_redirection() {
+                meta.final_url = current_url.to_string();
+                return Ok((resp, meta));
+            }
+
+            let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
+                meta.final_url = current_url.to_string();
+                return Ok((resp, meta));
+            };
+
+            let next_url = current_url.join(loc).map_err(|e| {
+                NeoHubError::Upstream(format!("invalid redirect location '{loc}': {e}"))
+            })?;
+
+            let next_same_origin = next_url.scheme().eq_ignore_ascii_case(&origin_scheme)
+                && next_url.host_str().map(|s| s.to_ascii_lowercase()) == origin_host
+                && next_url.port_or_known_default() == origin_port;
+
+            if !next_same_origin {
+                if auth_token.is_some() {
+                    meta.auth_stripped_on_redirect = true;
+                }
+                debug!(from = %current_url, to = %next_url, "cross-origin redirect; stripping Authorization header");
+            }
+            same_origin = same_origin && next_same_origin;
+
+            let method = if is_head && resp.status() != StatusCode::SEE_OTHER {
+                Method::HEAD
+            } else {
+                Method::GET
+            };
+            let mut next_req = self.http.request(method, next_url.clone());
+
+            // CRITICAL: Only attach upstream Authorization header when staying on the original origin!
+            if same_origin {
+                if let Some(tok) = auth_token {
+                    if !tok.is_empty() {
+                        next_req = next_req.header(AUTHORIZATION, format!("Bearer {tok}"));
+                    }
+                }
+            }
+            if let Some(r) = range_header {
+                next_req = next_req.header(RANGE, r);
+            }
+
+            current_url = next_url;
+            resp = next_req.send().await.map_err(|e| {
+                NeoHubError::Upstream(format!("redirect hop failed for {current_url}: {e}"))
+            })?;
+        }
+
+        Err(NeoHubError::Upstream(format!(
+            "exceeded {MAX_REDIRECTS} redirects for {initial_url}"
+        )))
+    }
+}
+
+fn capture_meta_headers(headers: &HeaderMap, meta: &mut ResolvedUpstreamMeta) {
+    if meta.commit_oid.is_none() {
+        if let Some(v) = header_str(headers, "x-repo-commit") {
+            meta.commit_oid = Some(v.to_ascii_lowercase());
+        }
+    }
+    if meta.linked_etag.is_none() {
+        if let Some(v) = header_str(headers, "x-linked-etag") {
+            meta.linked_etag = Some(strip_quotes(v));
+        }
+    }
+    if meta.linked_size.is_none() {
+        if let Some(v) = header_str(headers, "x-linked-size") {
+            if let Ok(n) = v.parse::<u64>() {
+                meta.linked_size = Some(n);
+            }
+        }
+    }
+    if let Some(v) = headers.get(ETAG).and_then(|v| v.to_str().ok()) {
+        meta.etag = Some(strip_quotes(v));
+    }
+    if let Some(v) = headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()) {
+        if let Ok(n) = v.parse::<u64>() {
+            meta.content_length = Some(n);
+        }
+    }
+    if let Some(v) = header_str(headers, "content-type") {
+        meta.content_type = Some(v.to_string());
+    }
+    if let Some(v) = header_str(headers, "content-range") {
+        meta.content_range = Some(v.to_string());
+    }
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|v: &HeaderValue| v.to_str().ok())
+}
+
+pub fn strip_quotes(s: &str) -> String {
+    s.trim()
+        .trim_start_matches("W/")
+        .trim_matches('"')
+        .to_string()
+}
+
+/// Format an ETag strictly wrapped in double quotes per RFC 9110 and huggingface_hub expectations.
+pub fn quote_etag(etag: &str) -> String {
+    let clean = strip_quotes(etag);
+    format!("\"{clean}\"")
+}
+
+/// Validate or deterministically derive a 40-char lowercase hex commit OID.
+pub fn normalize_commit_oid(candidate: Option<&str>, fallback_seed: &str) -> String {
+    if let Some(c) = candidate {
+        let trimmed = c.trim().to_ascii_lowercase();
+        if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return trimmed;
+        }
+    }
+    use sha2::{Digest, Sha256};
+    let hash = hex::encode(Sha256::digest(fallback_seed.as_bytes()));
+    hash[..40].to_string()
+}

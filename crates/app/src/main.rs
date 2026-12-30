@@ -1,12 +1,12 @@
 #[cfg(feature = "server")]
-mod server_main {
+mod server;
+
+#[cfg(feature = "server")]
+mod cli {
     use anyhow::Result;
-    use axum::{routing::get, Json, Router};
     use clap::{Parser, Subcommand};
-    use neohub_types::{HealthResponse, NeoHubConfig, RepoKind};
+    use neohub_types::{NeoHubConfig, RepoKind};
     use std::path::PathBuf;
-    use tokio::net::TcpListener;
-    use tracing::info;
 
     #[derive(Parser)]
     #[command(
@@ -23,18 +23,16 @@ mod server_main {
     enum Commands {
         /// Start the NeoHub HTTP server (HF data plane + admin API + web console)
         Serve {
-            /// Path to TOML configuration file
             #[arg(short, long)]
             config: Option<PathBuf>,
-            /// Override data plane listen address (and admin if not separately set)
             #[arg(long)]
             listen: Option<String>,
-            /// Override database URL (postgres:// or sqlite://)
             #[arg(long)]
             db_url: Option<String>,
-            /// Override local FS CAS root directory
             #[arg(long)]
             storage_fs_root: Option<PathBuf>,
+            #[arg(long)]
+            upstream_url: Option<String>,
         },
         /// Run garbage collection manually
         Gc {
@@ -114,12 +112,14 @@ mod server_main {
             listen: None,
             db_url: None,
             storage_fs_root: None,
+            upstream_url: None,
         }) {
             Commands::Serve {
                 config,
                 listen,
                 db_url,
                 storage_fs_root,
+                upstream_url,
             } => {
                 let mut cfg = NeoHubConfig::load(config.as_deref())?;
                 if let Some(addr) = listen {
@@ -133,30 +133,13 @@ mod server_main {
                     cfg.storage.backend = "fs".to_string();
                     cfg.storage.fs_root = root.display().to_string();
                 }
+                if let Some(up_url) = upstream_url {
+                    if let Some(first) = cfg.upstreams.first_mut() {
+                        first.endpoint = up_url;
+                    }
+                }
                 cfg.validate()?;
-
-                let health = HealthResponse {
-                    status: "ok".to_string(),
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    site_id: cfg.server.site_id.clone(),
-                    db_dialect: cfg.db_dialect().to_string(),
-                    storage_backend: cfg.storage.backend.clone(),
-                };
-
-                let router = Router::new().route(
-                    "/healthz",
-                    get({
-                        let health = health.clone();
-                        move || async move { Json(health) }
-                    }),
-                );
-
-                let addr = &cfg.server.data_listen;
-                let listener = TcpListener::bind(addr).await?;
-                info!(listen = %addr, site_id = %cfg.server.site_id, db = %cfg.db_dialect(), storage = %cfg.storage.backend, "NeoHub listening");
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(shutdown_signal())
-                    .await?;
+                crate::server::run_server(cfg).await?;
             }
             _ => {
                 anyhow::bail!("subcommand will be implemented in milestones M2-M4");
@@ -164,32 +147,12 @@ mod server_main {
         }
         Ok(())
     }
-
-    async fn shutdown_signal() {
-        let ctrl_c = async {
-            let _ = tokio::signal::ctrl_c().await;
-        };
-        #[cfg(unix)]
-        let terminate = async {
-            if let Ok(mut sig) =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            {
-                sig.recv().await;
-            }
-        };
-        #[cfg(not(unix))]
-        let terminate = std::future::pending::<()>();
-        tokio::select! {
-            _ = ctrl_c => {},
-            _ = terminate => {},
-        }
-    }
 }
 
 #[cfg(feature = "server")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    server_main::run().await
+    cli::run().await
 }
 
 #[cfg(not(feature = "server"))]
