@@ -286,4 +286,4 @@ flowchart LR
 
 ---
 
-**导航**：[← 上一篇：04. CAS 存储引擎与 HF 协议规范](04-storage-and-hf-protocol.md) · [返回文档目录](README.md) · [返回项目主页](../README.md)
+**导航**：[← 上一篇：04. CAS 存储引擎与 HF 协议规范](04-storage-and-hf-protocol.md) · [返回文档目录](README.md) · [下一篇：06. 完整工程开发计划与里程碑验收清单 →](06-development-plan.md)
