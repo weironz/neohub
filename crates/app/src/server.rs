@@ -70,6 +70,10 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         axum::middleware::from_fn(crate::metrics::http_metrics_middleware),
     );
 
+    let mcp_router: Router<()> = crate::mcp::mcp_router(state.clone()).layer(
+        axum::middleware::from_fn(crate::metrics::http_metrics_middleware),
+    );
+
     let ui_cfg = ServeConfig::new();
     let has_public_dir = std::env::current_exe()
         .ok()
@@ -97,6 +101,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
             .merge(favicon_route())
             .merge(metrics_router)
             .merge(admin_rest)
+            .merge(mcp_router)
             .merge(hf_router);
         let addr = &cfg.server.data_listen;
         let listener = TcpListener::bind(addr).await?;
@@ -105,7 +110,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
             site_id = %cfg.server.site_id,
             db = %state.db.dialect(),
             storage = %state.cas.backend_name(),
-            "NeoHub server listening (combined data + admin + Dioxus 0.7 console)"
+            "NeoHub server listening (combined data + admin + MCP + Dioxus 0.7 console)"
         );
         let mut rx = sd_rx.clone();
         axum::serve(listener, app)
@@ -115,13 +120,14 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
             .await?;
     } else {
         // Dual-listener isolation: data_listen exposes ONLY HF protocol + /healthz;
-        // admin_listen isolates Admin REST API, Prometheus /metrics, and Dioxus web console.
+        // admin_listen isolates Admin REST API, MCP /mcp, Prometheus /metrics, and Dioxus web console.
         let data_app: Router<()> = health_route().merge(hf_router);
         let admin_app: Router<()> = build_ui()
             .merge(health_route())
             .merge(favicon_route())
             .merge(metrics_router)
-            .merge(admin_rest);
+            .merge(admin_rest)
+            .merge(mcp_router);
 
         let data_listener = TcpListener::bind(&cfg.server.data_listen).await?;
         let admin_listener = TcpListener::bind(&cfg.server.admin_listen).await?;

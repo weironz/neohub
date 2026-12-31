@@ -521,7 +521,7 @@ pub struct User {
     pub id: Uuid,
     pub username: String,
     pub email: Option<String>,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub password_hash: String,
     pub is_sys_admin: bool,
     pub is_active: bool,
@@ -535,7 +535,7 @@ pub struct AccessTokenRecord {
     pub user_id: Option<Uuid>,
     pub name: String,
     pub token_prefix: String,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub token_sha256: String,
     pub scopes: TokenScopes,
     pub expires_at: Option<DateTime<Utc>>,
@@ -570,7 +570,7 @@ pub struct Upstream {
     pub name: String,
     pub kind: UpstreamKind,
     pub endpoint_url: String,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub auth_token_enc: Option<String>,
     pub priority: i32,
     pub is_enabled: bool,

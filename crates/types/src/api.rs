@@ -1,4 +1,7 @@
-use crate::models::{CacheStatus, JobStatus, JobType, ModelInspectMeta, RepoKind, TokenScopes};
+use crate::models::{
+    CacheStatus, JobStatus, JobType, ModelInspectMeta, ProjectKind, ProjectVisibility, RepoKind,
+    TokenScopes, UpstreamKind,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -128,6 +131,55 @@ pub struct UpstreamProbeResult {
     pub latency_ms: u64,
     pub status_code: Option<u16>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    pub name: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default = "default_project_visibility")]
+    pub visibility: ProjectVisibility,
+    #[serde(default = "default_project_kind")]
+    pub kind: ProjectKind,
+    #[serde(default)]
+    pub quota_limit_bytes: Option<i64>,
+}
+
+fn default_project_visibility() -> ProjectVisibility {
+    ProjectVisibility::Private
+}
+
+fn default_project_kind() -> ProjectKind {
+    ProjectKind::Hosted
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertUpstreamRequest {
+    pub name: String,
+    #[serde(default)]
+    pub kind: UpstreamKind,
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default = "default_upstream_priority")]
+    pub priority: i32,
+    #[serde(default = "default_upstream_enabled")]
+    pub is_enabled: bool,
+    #[serde(default = "default_upstream_concurrency")]
+    pub concurrency_limit: i32,
+}
+
+fn default_upstream_priority() -> i32 {
+    100
+}
+
+fn default_upstream_enabled() -> bool {
+    true
+}
+
+fn default_upstream_concurrency() -> i32 {
+    16
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

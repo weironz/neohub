@@ -4,6 +4,8 @@ pub mod ui;
 #[cfg(feature = "server")]
 mod admin_api;
 #[cfg(feature = "server")]
+mod mcp;
+#[cfg(feature = "server")]
 mod metrics;
 #[cfg(feature = "server")]
 mod server;
@@ -23,7 +25,7 @@ mod cli {
     #[command(
         name = "neohub",
         version,
-        about = "Pure-Rust AI model registry & streaming Hugging Face proxy cache"
+        about = "NeoHub server daemon and local-storage administration (use neohub-cli for remote API/MCP control)"
     )]
     struct Cli {
         #[command(subcommand)]

@@ -62,60 +62,9 @@ pub async fn fetch_dashboard() -> Result<DashboardStatsDto, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        let st = &ctx.state;
-        let (total_repos, pinned_repos) = st
-            .db
-            .repos()
-            .count_summary()
+        crate::admin_api::build_dashboard_stats(&ctx.state)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))?;
-        let (ready_blobs, used_bytes, _staging, _pinned) = st
-            .db
-            .blobs()
-            .storage_totals()
-            .await
-            .map_err(|e| ServerFnError::new(e.to_string()))?;
-        let capacity = st.cas.capacity_bytes().max(1);
-        let used_pct = (used_bytes as f64 / capacity as f64 * 100.0).min(100.0);
-        let (pending_jobs, running_jobs) = st
-            .db
-            .sync_jobs()
-            .status_counts()
-            .await
-            .map_err(|e| ServerFnError::new(e.to_string()))?;
-
-        let hit = st.hit_bytes.load(std::sync::atomic::Ordering::Relaxed);
-        let up = st.upstream_bytes.load(std::sync::atomic::Ordering::Relaxed);
-        let coal = st
-            .coalesced_total
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let total_served = hit + up;
-        let ratio = if total_served > 0 {
-            hit as f64 / total_served as f64 * 100.0
-        } else {
-            0.0
-        };
-
-        Ok(DashboardStatsDto {
-            site_id: st.config.server.site_id.clone(),
-            db_dialect: st.db.dialect().to_string(),
-            storage_backend: st.cas.backend_name().to_string(),
-            total_repos,
-            pinned_repos,
-            total_blobs_ready: ready_blobs,
-            storage_used_bytes: used_bytes,
-            storage_capacity_bytes: capacity,
-            storage_used_pct: used_pct,
-            gc_high_watermark_pct: st.config.storage.gc_high_watermark_pct,
-            gc_low_watermark_pct: st.config.storage.gc_low_watermark_pct,
-            cache_hit_bytes_total: hit,
-            upstream_fetch_bytes_total: up,
-            singleflight_coalesced_total: coal,
-            active_transfers: st.inflight.active_count() as u64,
-            cache_hit_ratio_pct: ratio,
-            pending_jobs,
-            running_jobs,
-        })
+            .map_err(|e| ServerFnError::new(e.to_string()))
     }
     #[cfg(not(feature = "server"))]
     {

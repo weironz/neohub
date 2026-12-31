@@ -89,6 +89,13 @@ build-release:
 build-fullstack:
     dx build --release --platform web
 
+# 构建轻量远程客户端与 stdio MCP 工具（neohub-cli）
+build-cli:
+    cargo build --release -p neohub-cli
+
+# 同时构建服务端 Fullstack 包与 neohub-cli
+build-all: build-fullstack build-cli
+
 # 单机极简模式运行（SQLite WAL + 本地 CAS 目录）
 run-standalone config="config/standalone.toml":
     cargo run --bin neohub -- serve --config {{config}}

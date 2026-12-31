@@ -125,6 +125,64 @@ hf upload internal-team/qwen2.5-72b-medical-sft ./checkpoints/step-4000
 
 ---
 
+## 二进制拆分（`neohub` vs `neohub-cli`）与 MCP 集成
+
+NeoHub 按职责拆分为两个独立二进制：
+
+- **`neohub`（服务端与本机运维）**：`serve`、`init-admin`、`gc`、`bundle export/import`、`token issue`（直接访问服务端 DB 与 CAS 存储卷）。
+- **`neohub-cli`（轻量远程客户端与 stdio MCP Server）**：无 Dioxus / Axum / SQLx / OpenDAL 依赖，仅通过 HTTP API 与 NeoHub 交互。
+
+### 1. `neohub-cli` 常用命令
+
+```bash
+export NEOHUB_ENDPOINT="http://127.0.0.1:8080"
+export NEOHUB_TOKEN="nh_admin_xxxxxxxxxxxxxxxx"
+
+neohub-cli health
+neohub-cli stats
+neohub-cli repo list --kind model
+neohub-cli repo status Qwen/Qwen3-8B-Demo
+neohub-cli repo pin Qwen/Qwen3-8B-Demo
+neohub-cli sync prewarm Qwen/Qwen3-8B --pin
+neohub-cli upstream list
+neohub-cli project list
+neohub-cli token list
+neohub-cli audit list --action repo.pull --limit 20
+# 任意命令支持 --json 输出原始 JSON 便于脚本/CI 解析
+```
+
+### 2. MCP（Model Context Protocol）接入
+
+NeoHub 提供统一协议定义（`2025-03-26`，兼容 `2024-11-05`），暴露 **16 个 Tool**（健康/大盘、仓库查询/状态/Pin、预热/跨站点复制、同步任务、项目、上游探测、Token 元数据、GC、审计）及 **4 个 Resource + 模板**（`neohub://dashboard`、`neohub://repos`、`neohub://upstreams`、`neohub://sync-jobs`、`neohub://repos/{namespace}/{repo}`）：
+
+- **远程 Streamable HTTP MCP**（挂载在管理面端口 `admin_listen` 的 `/mcp`，与数据面物理隔离，Bearer 管理员鉴权）：
+
+```bash
+curl -fsS -X POST "http://127.0.0.1:9090/mcp" \
+  -H "Authorization: Bearer $NEOHUB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+- **本地 Coding Agent stdio MCP**（通过 `neohub-cli mcp`）：
+
+```json
+{
+  "mcpServers": {
+    "neohub": {
+      "command": "neohub-cli",
+      "args": ["mcp"],
+      "env": {
+        "NEOHUB_ENDPOINT": "http://127.0.0.1:8080",
+        "NEOHUB_TOKEN": "nh_admin_xxxxxxxxxxxxxxxx"
+      }
+    }
+  }
+}
+```
+
+---
+
 ## 构建与部署工具（Docker Compose & justfile）
 
 仓库内置 [`justfile`](justfile)、[`Dockerfile`](Dockerfile)、[`docker-compose.yml`](docker-compose.yml)（本地开发与单机栈）与 [`docker-compose.prod.yml`](docker-compose.prod.yml)（PostgreSQL 16 + RustFS 生产高可用栈），配合 [`config/`](config/) 与 [`.env.example`](.env.example) 实现标准化构建与部署：

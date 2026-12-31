@@ -36,16 +36,23 @@ jobs:
         run: cargo install --locked dioxus-cli --version 0.7.12
       - name: Build Dioxus fullstack release
         run: dx build --release --platform web --package neohub
-      - name: Package tarball
+      - name: Build standalone neohub-cli release
+        run: cargo build --release -p neohub-cli
+      - name: Package tarballs
         run: |
           mkdir -p dist/neohub-${{ matrix.arch }}
           cp target/dx/neohub/release/web/server dist/neohub-${{ matrix.arch }}/neohub
           cp -r target/dx/neohub/release/web/public dist/neohub-${{ matrix.arch }}/public
           tar -C dist -czf "neohub-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz" "neohub-${{ matrix.arch }}"
+          mkdir -p dist/neohub-cli-${{ matrix.arch }}
+          cp target/release/neohub-cli dist/neohub-cli-${{ matrix.arch }}/neohub-cli
+          tar -C dist -czf "neohub-cli-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz" "neohub-cli-${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
           name: neohub-${{ matrix.arch }}
-          path: "neohub-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz"
+          path: |
+            neohub-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz
+            neohub-cli-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz
 
   build-docker:
     name: Build & push multi-arch container image

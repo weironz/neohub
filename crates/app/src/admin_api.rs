@@ -9,8 +9,9 @@ use neohub_hf_api::auth::{self, AuthContext};
 use neohub_hf_api::{hf_error_response, HfAppState};
 use neohub_storage::run_gc_cycle;
 use neohub_types::{
-    BlobState, CacheStatus, CreateSyncJobRequest, CreateSyncJobResponse, IssueTokenRequest,
-    IssueTokenResponse, NeoHubError, RepoKind, RepoStatusDto, SyncJobPayload, UpstreamKind,
+    BlobState, CacheStatus, CreateProjectRequest, CreateSyncJobRequest, CreateSyncJobResponse,
+    DashboardStatsDto, IssueTokenRequest, IssueTokenResponse, NeoHubError, RepoKind, RepoStatusDto,
+    SyncJobPayload, UpsertUpstreamRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -20,6 +21,8 @@ use uuid::Uuid;
 
 pub fn admin_router(state: HfAppState) -> Router {
     Router::new()
+        .route("/api/v1/admin/dashboard", get(handle_dashboard))
+        .route("/api/v1/admin/repos", get(handle_list_repos))
         .route(
             "/api/v1/admin/sync-jobs",
             post(handle_create_sync_job).get(handle_list_sync_jobs),
@@ -30,12 +33,20 @@ pub fn admin_router(state: HfAppState) -> Router {
             post(handle_cancel_sync_job),
         )
         .route(
+            "/api/v1/admin/sync-jobs/{id}/retry",
+            post(handle_retry_sync_job),
+        )
+        .route(
             "/api/v1/admin/repos/{ns}/{repo}/status",
             get(handle_repo_status),
         )
         .route(
             "/api/v1/admin/repos/{ns}/{repo}/pin",
             post(handle_pin_repo).delete(handle_unpin_repo),
+        )
+        .route(
+            "/api/v1/admin/projects",
+            get(handle_list_projects).post(handle_create_project),
         )
         .route(
             "/api/v1/admin/tokens",
@@ -51,10 +62,14 @@ pub fn admin_router(state: HfAppState) -> Router {
             "/api/v1/admin/upstreams/{id}/probe",
             post(handle_probe_upstream),
         )
+        .route("/api/v1/admin/audit", get(handle_list_audit))
         .with_state(state)
 }
 
-async fn require_admin(state: &HfAppState, headers: &HeaderMap) -> Result<AuthContext, Response> {
+pub(crate) async fn require_admin(
+    state: &HfAppState,
+    headers: &HeaderMap,
+) -> Result<AuthContext, Response> {
     let auth_ctx = match auth::extract_auth(state, headers).await {
         Ok(a) => a,
         Err(e) => return Err(hf_error_response(e)),
@@ -94,6 +109,188 @@ async fn require_admin(state: &HfAppState, headers: &HeaderMap) -> Result<AuthCo
         )));
     }
     Ok(auth_ctx)
+}
+
+pub(crate) async fn build_dashboard_stats(
+    st: &HfAppState,
+) -> neohub_types::Result<DashboardStatsDto> {
+    let (total_repos, pinned_repos) = st.db.repos().count_summary().await?;
+    let (ready_blobs, used_bytes, _staging, _pinned) = st.db.blobs().storage_totals().await?;
+    let capacity = st.cas.capacity_bytes().max(1);
+    let used_pct = (used_bytes as f64 / capacity as f64 * 100.0).min(100.0);
+    let (pending_jobs, running_jobs) = st.db.sync_jobs().status_counts().await?;
+
+    let hit = st.hit_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let up = st.upstream_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let coal = st
+        .coalesced_total
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let total_served = hit + up;
+    let ratio = if total_served > 0 {
+        hit as f64 / total_served as f64 * 100.0
+    } else {
+        0.0
+    };
+
+    Ok(DashboardStatsDto {
+        site_id: st.config.server.site_id.clone(),
+        db_dialect: st.db.dialect().to_string(),
+        storage_backend: st.cas.backend_name().to_string(),
+        total_repos,
+        pinned_repos,
+        total_blobs_ready: ready_blobs,
+        storage_used_bytes: used_bytes,
+        storage_capacity_bytes: capacity,
+        storage_used_pct: used_pct,
+        gc_high_watermark_pct: st.config.storage.gc_high_watermark_pct,
+        gc_low_watermark_pct: st.config.storage.gc_low_watermark_pct,
+        cache_hit_bytes_total: hit,
+        upstream_fetch_bytes_total: up,
+        singleflight_coalesced_total: coal,
+        active_transfers: st.inflight.active_count() as u64,
+        cache_hit_ratio_pct: ratio,
+        pending_jobs,
+        running_jobs,
+    })
+}
+
+async fn handle_dashboard(State(state): State<HfAppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    match build_dashboard_stats(&state).await {
+        Ok(stats) => Json(stats).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ListReposQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn handle_list_repos(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListReposQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    let repo_kind = q
+        .kind
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != "all")
+        .and_then(|s| RepoKind::from_str(s).ok());
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    match state
+        .db
+        .repos()
+        .list(repo_kind, q.search.as_deref(), limit)
+        .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_retry_sync_job(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid job uuid".into()));
+    };
+    match state.db.sync_jobs().retry(id).await {
+        Ok(retried) => Json(json!({ "retried": retried })).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_list_projects(State(state): State<HfAppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    match state.db.projects().list_all().await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_create_project(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateProjectRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    let name = req.name.trim();
+    if name.is_empty() {
+        return hf_error_response(NeoHubError::BadRequest(
+            "project name cannot be empty".into(),
+        ));
+    }
+    let display = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    match state
+        .db
+        .projects()
+        .create_or_get(
+            name,
+            display,
+            req.visibility,
+            req.kind,
+            req.quota_limit_bytes,
+        )
+        .await
+    {
+        Ok(proj) => (StatusCode::CREATED, Json(proj)).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ListAuditQuery {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn handle_list_audit(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListAuditQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    match state
+        .db
+        .audit()
+        .list(q.action.as_deref(), q.project.as_deref(), limit)
+        .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => hf_error_response(e),
+    }
 }
 
 async fn handle_create_sync_job(
@@ -198,57 +395,45 @@ fn default_rev() -> String {
     "main".to_string()
 }
 
-async fn handle_repo_status(
-    State(state): State<HfAppState>,
-    headers: HeaderMap,
-    Path((ns, repo_name)): Path<(String, String)>,
-    Query(q): Query<RepoStatusQuery>,
-) -> Response {
-    if let Err(r) = require_admin(&state, &headers).await {
-        return r;
-    }
-    let kind = q
-        .repo_type
-        .as_deref()
-        .and_then(|s| RepoKind::from_str(s).ok())
-        .unwrap_or(RepoKind::Model);
-    let repo = match state.db.repos().get_by_ns_name(&ns, kind, &repo_name).await {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return Json(RepoStatusDto {
-                namespace: ns,
-                repo: repo_name,
-                repo_type: kind,
-                requested_revision: q.revision,
-                commit_oid: None,
-                cache_status: CacheStatus::Missing,
-                is_pinned: false,
-                cached_bytes: 0,
-                total_bytes: 0,
-                progress_pct: 0.0,
-                files_ready: 0,
-                files_total: 0,
-                model_meta: Default::default(),
-                last_synced_at: None,
-            })
-            .into_response();
-        }
-        Err(e) => return hf_error_response(e),
+pub(crate) async fn compute_repo_status(
+    state: &HfAppState,
+    ns: &str,
+    repo_name: &str,
+    kind: RepoKind,
+    revision: &str,
+) -> neohub_types::Result<RepoStatusDto> {
+    let Some(repo) = state.db.repos().get_by_ns_name(ns, kind, repo_name).await? else {
+        return Ok(RepoStatusDto {
+            namespace: ns.to_string(),
+            repo: repo_name.to_string(),
+            repo_type: kind,
+            requested_revision: revision.to_string(),
+            commit_oid: None,
+            cache_status: CacheStatus::Missing,
+            is_pinned: false,
+            cached_bytes: 0,
+            total_bytes: 0,
+            progress_pct: 0.0,
+            files_ready: 0,
+            files_total: 0,
+            model_meta: Default::default(),
+            last_synced_at: None,
+        });
     };
 
     let rev = state
         .db
         .repos()
-        .get_revision(repo.id, &q.revision)
+        .get_revision(repo.id, revision)
         .await
         .ok()
         .flatten();
     let Some(rv) = rev else {
-        return Json(RepoStatusDto {
-            namespace: ns,
-            repo: repo_name,
+        return Ok(RepoStatusDto {
+            namespace: ns.to_string(),
+            repo: repo_name.to_string(),
             repo_type: kind,
-            requested_revision: q.revision,
+            requested_revision: revision.to_string(),
             commit_oid: None,
             cache_status: CacheStatus::Missing,
             is_pinned: repo.is_pinned,
@@ -259,8 +444,7 @@ async fn handle_repo_status(
             files_total: 0,
             model_meta: repo.model_meta,
             last_synced_at: None,
-        })
-        .into_response();
+        });
     };
 
     let entries = state
@@ -303,11 +487,11 @@ async fn handle_repo_status(
         CacheStatus::Missing
     };
 
-    Json(RepoStatusDto {
-        namespace: ns,
-        repo: repo_name,
+    Ok(RepoStatusDto {
+        namespace: ns.to_string(),
+        repo: repo_name.to_string(),
         repo_type: kind,
-        requested_revision: q.revision,
+        requested_revision: revision.to_string(),
         commit_oid: Some(rv.commit_oid),
         cache_status,
         is_pinned: repo.is_pinned,
@@ -319,7 +503,26 @@ async fn handle_repo_status(
         model_meta: repo.model_meta,
         last_synced_at: rv.upstream_synced_at.or(Some(rv.updated_at)),
     })
-    .into_response()
+}
+
+async fn handle_repo_status(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path((ns, repo_name)): Path<(String, String)>,
+    Query(q): Query<RepoStatusQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    let kind = q
+        .repo_type
+        .as_deref()
+        .and_then(|s| RepoKind::from_str(s).ok())
+        .unwrap_or(RepoKind::Model);
+    match compute_repo_status(&state, &ns, &repo_name, kind, &q.revision).await {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => hf_error_response(e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -513,36 +716,10 @@ async fn handle_list_upstreams(State(state): State<HfAppState>, headers: HeaderM
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct UpsertUpstreamBody {
-    name: String,
-    #[serde(default)]
-    kind: UpstreamKind,
-    endpoint_url: String,
-    #[serde(default)]
-    auth_token: Option<String>,
-    #[serde(default = "default_prio")]
-    priority: i32,
-    #[serde(default = "default_true")]
-    is_enabled: bool,
-    #[serde(default = "default_conc")]
-    concurrency_limit: i32,
-}
-
-fn default_prio() -> i32 {
-    100
-}
-fn default_true() -> bool {
-    true
-}
-fn default_conc() -> i32 {
-    16
-}
-
 async fn handle_upsert_upstream(
     State(state): State<HfAppState>,
     headers: HeaderMap,
-    Json(req): Json<UpsertUpstreamBody>,
+    Json(req): Json<UpsertUpstreamRequest>,
 ) -> Response {
     if let Err(r) = require_admin(&state, &headers).await {
         return r;
