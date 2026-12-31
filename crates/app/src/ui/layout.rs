@@ -1,9 +1,11 @@
+use super::i18n::{t, use_lang, PrefsControls};
 use super::{AuthState, Route};
 use crate::rpc::{logout_rpc, AuthSessionDto};
 use dioxus::prelude::*;
 
 #[component]
 pub fn Shell() -> Element {
+    let lang = use_lang();
     let mut auth = use_context::<AuthState>().0;
     let username = auth()
         .and_then(|s| s.username)
@@ -16,22 +18,24 @@ pub fn Shell() -> Element {
                     "Neo"
                     span { "Hub" }
                 }
-                div { class: "nav-section", "Overview" }
-                Link { class: "nav-link", to: Route::Dashboard {}, "Dashboard" }
-                div { class: "nav-section", "Registry" }
-                Link { class: "nav-link", to: Route::Models {}, "Models" }
-                Link { class: "nav-link", to: Route::Datasets {}, "Datasets" }
-                Link { class: "nav-link", to: Route::SyncJobs {}, "Sync Jobs" }
-                Link { class: "nav-link", to: Route::Upstreams {}, "Upstreams" }
-                div { class: "nav-section", "Governance" }
-                Link { class: "nav-link", to: Route::Projects {}, "Projects & RBAC" }
-                Link { class: "nav-link", to: Route::Tokens {}, "Access Tokens" }
-                Link { class: "nav-link", to: Route::Audit {}, "Audit Logs" }
+                div { class: "nav-section", "{t(lang, \"概览\", \"Overview\")}" }
+                Link { class: "nav-link", to: Route::Dashboard {}, "{t(lang, \"仪表盘\", \"Dashboard\")}" }
+                div { class: "nav-section", "{t(lang, \"资产仓库\", \"Registry\")}" }
+                Link { class: "nav-link", to: Route::Models {}, "{t(lang, \"模型库\", \"Models\")}" }
+                Link { class: "nav-link", to: Route::Datasets {}, "{t(lang, \"数据集\", \"Datasets\")}" }
+                Link { class: "nav-link", to: Route::SyncJobs {}, "{t(lang, \"同步与预热\", \"Sync Jobs\")}" }
+                Link { class: "nav-link", to: Route::Upstreams {}, "{t(lang, \"上游源\", \"Upstreams\")}" }
+                div { class: "nav-section", "{t(lang, \"治理与安全\", \"Governance\")}" }
+                Link { class: "nav-link", to: Route::Projects {}, "{t(lang, \"项目与配额\", \"Projects & RBAC\")}" }
+                Link { class: "nav-link", to: Route::Tokens {}, "{t(lang, \"访问令牌\", \"Access Tokens\")}" }
+                Link { class: "nav-link", to: Route::Account {}, "{t(lang, \"账号管理\", \"Accounts\")}" }
+                Link { class: "nav-link", to: Route::Audit {}, "{t(lang, \"审计日志\", \"Audit Logs\")}" }
 
                 div { class: "sidebar-footer",
-                    div { class: "kpi-meta", style: "margin-bottom: 8px; padding: 0 4px;",
-                        "Signed in as "
-                        strong { style: "color: var(--text);", "{username}" }
+                    PrefsControls { compact: true }
+                    div { class: "kpi-meta", style: "padding: 0 2px; margin-top: 0;",
+                        "{t(lang, \"当前登录：\", \"Signed in as \")}"
+                        strong { style: "color: var(--heading);", "{username}" }
                     }
                     button {
                         r#type: "button",
@@ -47,7 +51,7 @@ pub fn Shell() -> Element {
                                 }));
                             });
                         },
-                        "Sign out"
+                        "{t(lang, \"退出登录\", \"Sign out\")}"
                     }
                 }
             }

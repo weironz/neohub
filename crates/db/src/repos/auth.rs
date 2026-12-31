@@ -133,6 +133,101 @@ impl<'a> AuthStore<'a> {
         }
     }
 
+    pub async fn update_user_password(&self, id: Uuid, password_hash: &str) -> Result<bool> {
+        let now = Utc::now();
+        let affected = match self.0 {
+            DbPool::Postgres(pg) => {
+                sqlx::query("UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3")
+                    .bind(password_hash)
+                    .bind(now)
+                    .bind(id)
+                    .execute(pg)
+                    .await
+                    .map_err(db_err)?
+                    .rows_affected()
+            }
+            DbPool::Sqlite(sq) => {
+                sqlx::query("UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3")
+                    .bind(password_hash)
+                    .bind(format_ts_utc(now))
+                    .bind(id.to_string())
+                    .execute(&sq.writer)
+                    .await
+                    .map_err(db_err)?
+                    .rows_affected()
+            }
+        };
+        Ok(affected > 0)
+    }
+
+    pub async fn update_user(
+        &self,
+        id: Uuid,
+        email: Option<&str>,
+        is_sys_admin: bool,
+        is_active: bool,
+    ) -> Result<Option<User>> {
+        let now = Utc::now();
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE users
+                    SET email = $1, is_sys_admin = $2, is_active = $3, updated_at = $4
+                    WHERE id = $5
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    "#,
+                )
+                .bind(email)
+                .bind(is_sys_admin)
+                .bind(is_active)
+                .bind(now)
+                .bind(id)
+                .fetch_optional(pg)
+                .await
+                .map_err(db_err)?;
+                Ok(row.as_ref().map(map_pg_user))
+            }
+            DbPool::Sqlite(sq) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE users
+                    SET email = ?1, is_sys_admin = ?2, is_active = ?3, updated_at = ?4
+                    WHERE id = ?5
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    "#,
+                )
+                .bind(email)
+                .bind(i64::from(is_sys_admin))
+                .bind(i64::from(is_active))
+                .bind(format_ts_utc(now))
+                .bind(id.to_string())
+                .fetch_optional(&sq.writer)
+                .await
+                .map_err(db_err)?;
+                row.as_ref().map(map_sqlite_user).transpose()
+            }
+        }
+    }
+
+    pub async fn delete_user(&self, id: Uuid) -> Result<bool> {
+        let affected = match self.0 {
+            DbPool::Postgres(pg) => sqlx::query("DELETE FROM users WHERE id = $1")
+                .bind(id)
+                .execute(pg)
+                .await
+                .map_err(db_err)?
+                .rows_affected(),
+            DbPool::Sqlite(sq) => sqlx::query("DELETE FROM users WHERE id = ?1")
+                .bind(id.to_string())
+                .execute(&sq.writer)
+                .await
+                .map_err(db_err)?
+                .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
     pub async fn create_token(
         &self,
         user_id: Option<Uuid>,

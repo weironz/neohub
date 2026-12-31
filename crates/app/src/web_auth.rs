@@ -8,11 +8,13 @@ use base64::Engine;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use neohub_db::repos::audit::NewAuditEvent;
-use neohub_hf_api::auth::{extract_auth, verify_password};
+use neohub_hf_api::auth::{extract_auth, hash_password, verify_password};
 use neohub_hf_api::HfAppState;
+use neohub_types::User;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -285,6 +287,280 @@ pub async fn admin_or_session_middleware(
     next.run(req).await
 }
 
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+fn validate_username(raw: &str) -> Result<String, String> {
+    let u = raw.trim();
+    if u.len() < 2 || u.len() > 64 {
+        return Err("Username must be between 2 and 64 characters".to_string());
+    }
+    if !u
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err("Username may only contain letters, digits, '.', '_' or '-'".to_string());
+    }
+    Ok(u.to_string())
+}
+
+fn validate_password(pw: &str) -> Result<(), String> {
+    if pw.len() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters"
+        ));
+    }
+    Ok(())
+}
+
+async fn count_active_sys_admins(state: &HfAppState) -> Result<usize, String> {
+    let users = state
+        .db
+        .auth()
+        .list_users()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(users
+        .into_iter()
+        .filter(|u| u.is_active && u.is_sys_admin)
+        .count())
+}
+
+pub async fn create_managed_user(
+    state: &HfAppState,
+    actor_username: &str,
+    username: &str,
+    email: Option<&str>,
+    password: &str,
+    is_sys_admin: bool,
+) -> Result<User, String> {
+    let uname = validate_username(username)?;
+    validate_password(password)?;
+
+    if state
+        .db
+        .auth()
+        .get_user_by_username(&uname)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err(format!("Username '{uname}' already exists"));
+    }
+
+    let email_clean = email.map(str::trim).filter(|s| !s.is_empty());
+    let pw_hash = hash_password(password).map_err(|e| e.to_string())?;
+    let created = state
+        .db
+        .auth()
+        .create_user(&uname, email_clean, &pw_hash, is_sys_admin)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            action: "user.create".to_string(),
+            status_code: 201,
+            detail: json!({
+                "actor": actor_username,
+                "username": created.username,
+                "is_sys_admin": created.is_sys_admin
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    Ok(created)
+}
+
+pub async fn update_managed_user(
+    state: &HfAppState,
+    actor_username: &str,
+    id: Uuid,
+    email: Option<&str>,
+    is_sys_admin: bool,
+    is_active: bool,
+) -> Result<User, String> {
+    let existing = state
+        .db
+        .auth()
+        .get_user_by_id(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "User not found".to_string())?;
+
+    if existing.username == actor_username && (!is_active || !is_sys_admin) {
+        return Err("Cannot disable or demote your own currently signed-in account".to_string());
+    }
+
+    if existing.is_active && existing.is_sys_admin && (!is_active || !is_sys_admin) {
+        let active_admins = count_active_sys_admins(state).await?;
+        if active_admins <= 1 {
+            return Err("Cannot disable or demote the last active admin account".to_string());
+        }
+    }
+
+    let email_clean = email.map(str::trim).filter(|s| !s.is_empty());
+    let updated = state
+        .db
+        .auth()
+        .update_user(id, email_clean, is_sys_admin, is_active)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "User not found".to_string())?;
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            action: "user.update".to_string(),
+            status_code: 200,
+            detail: json!({
+                "actor": actor_username,
+                "username": updated.username,
+                "is_sys_admin": updated.is_sys_admin,
+                "is_active": updated.is_active
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    Ok(updated)
+}
+
+pub async fn change_own_password(
+    state: &HfAppState,
+    username: &str,
+    current_password: &str,
+    new_password: &str,
+) -> Result<(), String> {
+    validate_password(new_password)?;
+    let user = state
+        .db
+        .auth()
+        .get_user_by_username(username)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            "Current session is not backed by a database user (e.g. bootstrap token). Create or reset a user account below.".to_string()
+        })?;
+
+    if !verify_password(current_password, &user.password_hash) {
+        return Err("Current password is incorrect".to_string());
+    }
+
+    let new_hash = hash_password(new_password).map_err(|e| e.to_string())?;
+    state
+        .db
+        .auth()
+        .update_user_password(user.id, &new_hash)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            actor_user_id: Some(user.id),
+            action: "user.password_change".to_string(),
+            status_code: 200,
+            detail: json!({ "username": user.username }),
+            ..Default::default()
+        })
+        .await;
+
+    Ok(())
+}
+
+pub async fn reset_user_password(
+    state: &HfAppState,
+    actor_username: &str,
+    id: Uuid,
+    new_password: &str,
+) -> Result<String, String> {
+    validate_password(new_password)?;
+    let target = state
+        .db
+        .auth()
+        .get_user_by_id(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "User not found".to_string())?;
+
+    let new_hash = hash_password(new_password).map_err(|e| e.to_string())?;
+    state
+        .db
+        .auth()
+        .update_user_password(target.id, &new_hash)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            action: "user.password_reset".to_string(),
+            status_code: 200,
+            detail: json!({
+                "actor": actor_username,
+                "username": target.username
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    Ok(target.username)
+}
+
+pub async fn delete_managed_user(
+    state: &HfAppState,
+    actor_username: &str,
+    id: Uuid,
+) -> Result<String, String> {
+    let target = state
+        .db
+        .auth()
+        .get_user_by_id(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "User not found".to_string())?;
+
+    if target.username == actor_username {
+        return Err("Cannot delete your own currently signed-in account".to_string());
+    }
+
+    if target.is_active && target.is_sys_admin {
+        let active_admins = count_active_sys_admins(state).await?;
+        if active_admins <= 1 {
+            return Err("Cannot delete the last active admin account".to_string());
+        }
+    }
+
+    state
+        .db
+        .auth()
+        .delete_user(id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            action: "user.delete".to_string(),
+            status_code: 200,
+            detail: json!({
+                "actor": actor_username,
+                "username": target.username
+            }),
+            ..Default::default()
+        })
+        .await;
+
+    Ok(target.username)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +770,99 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn user_management_and_password_change_lifecycle() {
+        let (state, _tmp) = test_state().await;
+
+        // Create second admin
+        let ops = create_managed_user(
+            &state,
+            "admin",
+            "ops_admin",
+            Some("ops@example.com"),
+            "initial-pass-123",
+            true,
+        )
+        .await
+        .expect("create ops_admin");
+        assert!(ops.is_sys_admin);
+        assert!(ops.is_active);
+
+        // Duplicate username rejected
+        assert!(
+            create_managed_user(&state, "admin", "ops_admin", None, "another-pass", false)
+                .await
+                .is_err()
+        );
+
+        // Self password change checks current password
+        assert!(
+            change_own_password(&state, "ops_admin", "wrong-pass", "new-pass-456")
+                .await
+                .is_err()
+        );
+        change_own_password(&state, "ops_admin", "initial-pass-123", "new-pass-456")
+            .await
+            .expect("change own password");
+        assert!(
+            authenticate_login(&state, "password", "ops_admin", "initial-pass-123", "")
+                .await
+                .is_err()
+        );
+        authenticate_login(&state, "password", "ops_admin", "new-pass-456", "")
+            .await
+            .expect("login with new password");
+
+        // Admin reset password
+        reset_user_password(&state, "admin", ops.id, "reset-pass-789")
+            .await
+            .expect("reset password");
+        authenticate_login(&state, "password", "ops_admin", "reset-pass-789", "")
+            .await
+            .expect("login with reset password");
+
+        // Cannot disable or delete own account
+        assert!(
+            update_managed_user(&state, "ops_admin", ops.id, None, true, false)
+                .await
+                .is_err()
+        );
+        assert!(delete_managed_user(&state, "ops_admin", ops.id)
+            .await
+            .is_err());
+
+        // Disable and then delete ops_admin as admin
+        let disabled = update_managed_user(&state, "admin", ops.id, None, true, false)
+            .await
+            .expect("disable ops_admin");
+        assert!(!disabled.is_active);
+        assert!(
+            authenticate_login(&state, "password", "ops_admin", "reset-pass-789", "")
+                .await
+                .is_err()
+        );
+
+        delete_managed_user(&state, "admin", ops.id)
+            .await
+            .expect("delete ops_admin");
+
+        // Last active admin cannot be demoted or deleted even by another actor name
+        let admin = state
+            .db
+            .auth()
+            .get_user_by_username("admin")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            update_managed_user(&state, "bootstrap", admin.id, None, false, true)
+                .await
+                .is_err()
+        );
+        assert!(delete_managed_user(&state, "bootstrap", admin.id)
+            .await
+            .is_err());
     }
 }

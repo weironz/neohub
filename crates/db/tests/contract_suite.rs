@@ -54,6 +54,44 @@ async fn run_contract_suite(db: Database) {
         .create_user(&username, None, "argon2id_dummy_hash", false)
         .await
         .expect("create user");
+    let temp_user = db
+        .auth()
+        .create_user(&format!("temp-{short}"), Some("a@b.test"), "hash1", false)
+        .await
+        .expect("create temp user");
+    let updated_temp = db
+        .auth()
+        .update_user(temp_user.id, Some("c@d.test"), true, false)
+        .await
+        .expect("update user")
+        .expect("user exists");
+    assert_eq!(updated_temp.email.as_deref(), Some("c@d.test"));
+    assert!(updated_temp.is_sys_admin);
+    assert!(!updated_temp.is_active);
+    assert!(db
+        .auth()
+        .update_user_password(temp_user.id, "hash2")
+        .await
+        .expect("update password"));
+    let refetched = db
+        .auth()
+        .get_user_by_id(temp_user.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refetched.password_hash, "hash2");
+    assert!(db
+        .auth()
+        .delete_user(temp_user.id)
+        .await
+        .expect("delete user"));
+    assert!(db
+        .auth()
+        .get_user_by_id(temp_user.id)
+        .await
+        .unwrap()
+        .is_none());
+
     let proj_name = format!("tenant-{short}");
     let proj = db
         .projects()

@@ -1,8 +1,10 @@
+use super::i18n::{t, use_lang, PrefsControls};
 use crate::rpc::{login_rpc, AuthSessionDto, LoginInput};
 use dioxus::prelude::*;
 
 #[component]
 pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
+    let lang = use_lang();
     let mut mode = use_signal(|| "password".to_string());
     let mut username = use_signal(|| "admin".to_string());
     let mut password = use_signal(String::new);
@@ -17,7 +19,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
         let m = mode();
         let u = username();
         let p = password();
-        let t = token();
+        let t_val = token();
         error_msg.set(String::new());
         submitting.set(true);
         spawn(async move {
@@ -25,7 +27,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                 mode: m,
                 username: u,
                 password: p,
-                token: t,
+                token: t_val,
             })
             .await
             {
@@ -45,13 +47,16 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
 
     rsx! {
         div { class: "login-wrap",
+            div { class: "login-topbar",
+                PrefsControls {}
+            }
             div { class: "login-card",
                 div { class: "brand", style: "padding: 0 0 6px; font-size: 1.6rem;",
                     "Neo"
                     span { "Hub" }
                 }
                 p { class: "page-sub", style: "margin-bottom: 18px;",
-                    "Sign in to access the model registry console"
+                    "{t(lang, \"登录以访问模型仓库与分发控制台\", \"Sign in to access the model registry console\")}"
                 }
 
                 div { class: "tab-row",
@@ -62,7 +67,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                             mode.set("password".to_string());
                             error_msg.set(String::new());
                         },
-                        "Password"
+                        "{t(lang, \"账号密码\", \"Password\")}"
                     }
                     button {
                         r#type: "button",
@@ -71,7 +76,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                             mode.set("token".to_string());
                             error_msg.set(String::new());
                         },
-                        "Admin Token"
+                        "{t(lang, \"管理员令牌\", \"Admin Token\")}"
                     }
                 }
 
@@ -82,7 +87,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                     },
                     if mode() == "password" {
                         div { class: "field",
-                            label { class: "kpi-label", "Username" }
+                            label { class: "kpi-label", "{t(lang, \"用户名\", \"Username\")}" }
                             input {
                                 class: "input",
                                 style: "width: 100%;",
@@ -93,26 +98,26 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                             }
                         }
                         div { class: "field",
-                            label { class: "kpi-label", "Password" }
+                            label { class: "kpi-label", "{t(lang, \"密码\", \"Password\")}" }
                             input {
                                 class: "input",
                                 style: "width: 100%;",
                                 r#type: "password",
                                 autocomplete: "current-password",
-                                placeholder: "Enter password",
+                                placeholder: t(lang, "请输入密码", "Enter password"),
                                 value: "{password}",
                                 oninput: move |e| password.set(e.value()),
                             }
                         }
                     } else {
                         div { class: "field",
-                            label { class: "kpi-label", "Admin Token" }
+                            label { class: "kpi-label", "{t(lang, \"管理员令牌\", \"Admin Token\")}" }
                             input {
                                 class: "input mono",
                                 style: "width: 100%;",
                                 r#type: "password",
                                 autocomplete: "off",
-                                placeholder: "nh_admin_... or nh_a_...",
+                                placeholder: "nh_admin_... / nh_a_...",
                                 value: "{token}",
                                 oninput: move |e| token.set(e.value()),
                             }
@@ -130,7 +135,11 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                         class: "btn btn-primary",
                         style: "width: 100%; padding: 10px 14px;",
                         disabled: submitting(),
-                        if submitting() { "Signing in..." } else { "Sign in" }
+                        if submitting() {
+                            "{t(lang, \"登录中...\", \"Signing in...\")}"
+                        } else {
+                            "{t(lang, \"登录\", \"Sign in\")}"
+                        }
                     }
                 }
             }

@@ -36,6 +36,7 @@ flowchart TB
     D03 --> D05["05. NeoStor 多站点集成契约与 M1-M4 研发路线图"]
     D04 --> D05
     D05 --> D06["06. M0-M4 完整工程开发计划与验收 Checklist"]
+    D06 --> D07["07. 快速入门指南：neohub-cli、HF 认证上传下载与 NeoStor 对接"]
 ```
 
 | 章节 | 文档路径 | 核心议题 | 关键产出物 |
@@ -46,16 +47,18 @@ flowchart TB
 | **第 4 篇** | **[04-storage-and-hf-protocol.md](04-storage-and-hf-protocol.md)** | 两级扇出 CAS 布局与 LRU GC、16 MiB Chunk Bitmap 边拉边发流式穿透、纯 Rust 模型探针、HF 全量 API 与 Xet 代理 | Singleflight 时序图、`safetensors`/`GGUF` 显存估算模型、HF 下载/上传 HTTP 协议详表 |
 | **第 5 篇** | **[05-neostor-integration-and-roadmap.md](05-neostor-integration-and-roadmap.md)** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）协同接口、运行时环境变量注入、可观测指标、分阶段里程碑 | 管理 REST API 契约、Prometheus `/metrics` 指标字典、M1–M4 工程实施路线图 |
 | **第 6 篇** | **[06-development-plan.md](06-development-plan.md)** | M0–M4 逐阶段模块/文件清单、双库 CI 与 Mock HF/Xet 测试策略、并发压测门禁与新研发会话交接纪律 | 可直接按 `[ ]` 勾选推进的全周期可执行工程开发清单 |
+| **第 7 篇** | **[07-quickstart-and-integrations.md](07-quickstart-and-integrations.md)** | 控制台初始化与账号安全、`neohub-cli` 与 MCP 接入、HF CLI (`hf`)/SDK/vLLM/SGLang 认证上传下载、`NeoStor` 控制面对接闭环 | 开箱即用命令手册、上传下载与推理引擎配置、NeoStor 集成 API 实战示例 |
 
 ---
 
 ## 三、分角色推荐阅读路径
 
+- **快速上手 / 算法与运维工程师**：直接阅读 **[07 快速入门指南](07-quickstart-and-integrations.md)**，10 分钟完成控制台初始化、`neohub-cli`、Hugging Face `hf` 上传下载与推理引擎接入。
 - **架构师 / 技术负责人**：建议优先阅读 **[01 调研与定位](01-research-and-positioning.md)** → **[02 总体架构](02-architecture-and-tech-stack.md)** → **[05 平台集成与路线图](05-neostor-integration-and-roadmap.md)**，快速把握系统边界、技术选型依据与多机房落地路径。
 - **存储、网络与协议核心研发**：重点研读 **[02 总体架构](02-architecture-and-tech-stack.md)** → **[04 CAS 存储与 HF 协议规范](04-storage-and-hf-protocol.md)**，掌握 Singleflight 16 MiB 分块位图状态机、Range 206 热路径及 HF Xet 重定向鉴权剥离细节。
 - **数据库、控制面与全栈 UI 研发**：重点研读 **[01 前端选型章节](01-research-and-positioning.md)** → **[03 双数据库兼容设计](03-database-dual-backend.md)**，落地 `crates/db` Repository 抽象、SQLite 读写分离池与 `Dioxus 0.7` 管理控制台。
-- **算力平台集成研发 / SRE 运维工程师**：重点研读 **[02 部署拓扑章节](02-architecture-and-tech-stack.md)** → **[05 NeoStor 集成与监控指标](05-neostor-integration-and-roadmap.md)**，对接预热 API、`neostor-agent` 注入逻辑与 Prometheus 告警面板。
+- **算力平台集成研发 / SRE 运维工程师**：重点研读 **[07 快速入门与 NeoStor 对接](07-quickstart-and-integrations.md)** → **[05 NeoStor 集成与监控指标](05-neostor-integration-and-roadmap.md)**，对接预热 API、短效令牌签发与 Prometheus 告警面板。
 
 ---
 
-**导航**：[返回项目主页 (`../README.md`)](../README.md) · [下一篇：01. Token 工厂生态调研、MatrixHub 拆解与前端框架选型 →](01-research-and-positioning.md)
+**导航**：[返回项目主页 (`../README.md`)](../README.md) · [快速入门指南 →](07-quickstart-and-integrations.md) · [01. 行业调研与定位 →](01-research-and-positioning.md)

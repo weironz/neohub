@@ -730,3 +730,200 @@ pub async fn revoke_token_rpc(token_id: String) -> Result<bool, ServerFnError> {
         unreachable!()
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserSummaryDto {
+    pub id: String,
+    pub username: String,
+    pub email: Option<String>,
+    pub is_sys_admin: bool,
+    pub is_active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateUserInput {
+    pub username: String,
+    pub email: Option<String>,
+    pub password: String,
+    pub is_sys_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateUserInput {
+    pub id: String,
+    pub email: Option<String>,
+    pub is_sys_admin: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangePasswordInput {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetPasswordInput {
+    pub id: String,
+    pub new_password: String,
+}
+
+#[cfg(feature = "server")]
+async fn current_actor_username(ctx: &UiContext) -> String {
+    let headers = dioxus::fullstack::FullstackContext::current()
+        .map(|fc| fc.parts_mut().headers.clone())
+        .unwrap_or_default();
+    crate::web_auth::verify_session_or_admin(&ctx.state, &headers)
+        .await
+        .map(|id| id.username)
+        .unwrap_or_else(|| "admin".to_string())
+}
+
+#[get("/api/ui/users")]
+pub async fn fetch_users() -> Result<Vec<UserSummaryDto>, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let users = ctx
+            .state
+            .db
+            .auth()
+            .list_users()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(users
+            .into_iter()
+            .map(|u| UserSummaryDto {
+                id: u.id.to_string(),
+                username: u.username,
+                email: u.email,
+                is_sys_admin: u.is_sys_admin,
+                is_active: u.is_active,
+                created_at: neohub_types::format_ts_utc(u.created_at),
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/user-create")]
+pub async fn create_user_rpc(input: CreateUserInput) -> Result<UserSummaryDto, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let actor = current_actor_username(ctx).await;
+        let u = crate::web_auth::create_managed_user(
+            &ctx.state,
+            &actor,
+            &input.username,
+            input.email.as_deref(),
+            &input.password,
+            input.is_sys_admin,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        Ok(UserSummaryDto {
+            id: u.id.to_string(),
+            username: u.username,
+            email: u.email,
+            is_sys_admin: u.is_sys_admin,
+            is_active: u.is_active,
+            created_at: neohub_types::format_ts_utc(u.created_at),
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/user-update")]
+pub async fn update_user_rpc(input: UpdateUserInput) -> Result<UserSummaryDto, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let actor = current_actor_username(ctx).await;
+        let id = Uuid::parse_str(&input.id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let u = crate::web_auth::update_managed_user(
+            &ctx.state,
+            &actor,
+            id,
+            input.email.as_deref(),
+            input.is_sys_admin,
+            input.is_active,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        Ok(UserSummaryDto {
+            id: u.id.to_string(),
+            username: u.username,
+            email: u.email,
+            is_sys_admin: u.is_sys_admin,
+            is_active: u.is_active,
+            created_at: neohub_types::format_ts_utc(u.created_at),
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/account/password")]
+pub async fn change_own_password_rpc(input: ChangePasswordInput) -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let actor = current_actor_username(ctx).await;
+        crate::web_auth::change_own_password(
+            &ctx.state,
+            &actor,
+            &input.current_password,
+            &input.new_password,
+        )
+        .await
+        .map_err(ServerFnError::new)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/user-reset-password")]
+pub async fn reset_user_password_rpc(input: ResetPasswordInput) -> Result<String, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let actor = current_actor_username(ctx).await;
+        let id = Uuid::parse_str(&input.id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        crate::web_auth::reset_user_password(&ctx.state, &actor, id, &input.new_password)
+            .await
+            .map_err(ServerFnError::new)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/user-delete")]
+pub async fn delete_user_rpc(user_id: String) -> Result<String, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let actor = current_actor_username(ctx).await;
+        let id = Uuid::parse_str(&user_id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        crate::web_auth::delete_managed_user(&ctx.state, &actor, id)
+            .await
+            .map_err(ServerFnError::new)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}

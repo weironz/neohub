@@ -224,6 +224,7 @@ just deploy-remote user@neohub-node /opt/neohub
 | **[04](docs/04-storage-and-hf-protocol.md)** | **CAS 存储引擎、Singleflight 流式穿透缓存与 HF 协议规范** | 两级扇出 CAS 布局与水位线 LRU GC、16 MiB 分块位图边拉边发引擎、纯 Rust `safetensors`/`GGUF` 解析器、完整 HF 下载/LFS 上传协议与 Xet 重定向适配 |
 | **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
 | **[06](docs/06-development-plan.md)** | **完整工程开发计划与里程碑验收清单（M0–M4）** | 按 Crate、模块文件、双数据库 CI、Mock HF/Xet 测试夹具与并发压测门禁拆解的逐项可执行研发 Checklist |
+| **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`neohub-cli`、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、`neohub-cli` 与 MCP 接入、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
 
 ---
 

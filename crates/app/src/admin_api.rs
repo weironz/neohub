@@ -1,7 +1,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use neohub_db::repos::audit::NewAuditEvent;
@@ -53,6 +53,18 @@ pub fn admin_router(state: HfAppState) -> Router {
             get(handle_list_tokens).post(handle_issue_token),
         )
         .route("/api/v1/admin/tokens/{id}", delete(handle_revoke_token))
+        .route(
+            "/api/v1/admin/users",
+            get(handle_list_users).post(handle_create_user),
+        )
+        .route(
+            "/api/v1/admin/users/{id}",
+            patch(handle_update_user).delete(handle_delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/password",
+            post(handle_reset_user_password),
+        )
         .route("/api/v1/admin/gc/run", post(handle_gc_run))
         .route(
             "/api/v1/admin/upstreams",
@@ -762,5 +774,159 @@ async fn handle_probe_upstream(
     match neohub_sync::failover::probe_upstream_once(&state, &up).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => hf_error_response(e),
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AdminUserResponse {
+    id: Uuid,
+    username: String,
+    email: Option<String>,
+    is_sys_admin: bool,
+    is_active: bool,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+impl From<neohub_types::User> for AdminUserResponse {
+    fn from(u: neohub_types::User) -> Self {
+        Self {
+            id: u.id,
+            username: u.username,
+            email: u.email,
+            is_sys_admin: u.is_sys_admin,
+            is_active: u.is_active,
+            created_at: u.created_at,
+            updated_at: u.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminCreateUserRequest {
+    username: String,
+    #[serde(default)]
+    email: Option<String>,
+    password: String,
+    #[serde(default)]
+    is_sys_admin: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminUpdateUserRequest {
+    #[serde(default)]
+    email: Option<String>,
+    is_sys_admin: bool,
+    is_active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminResetPasswordRequest {
+    new_password: String,
+}
+
+async fn handle_list_users(State(state): State<HfAppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&state, &headers).await {
+        return r;
+    }
+    match state.db.auth().list_users().await {
+        Ok(list) => {
+            let out: Vec<AdminUserResponse> = list.into_iter().map(Into::into).collect();
+            Json(out).into_response()
+        }
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_create_user(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminCreateUserRequest>,
+) -> Response {
+    let auth_ctx = match require_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let actor = auth_ctx.actor_username().unwrap_or("admin");
+    match crate::web_auth::create_managed_user(
+        &state,
+        actor,
+        &req.username,
+        req.email.as_deref(),
+        &req.password,
+        req.is_sys_admin,
+    )
+    .await
+    {
+        Ok(u) => (StatusCode::CREATED, Json(AdminUserResponse::from(u))).into_response(),
+        Err(msg) => hf_error_response(NeoHubError::BadRequest(msg)),
+    }
+}
+
+async fn handle_update_user(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+    Json(req): Json<AdminUpdateUserRequest>,
+) -> Response {
+    let auth_ctx = match require_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid user uuid".into()));
+    };
+    let actor = auth_ctx.actor_username().unwrap_or("admin");
+    match crate::web_auth::update_managed_user(
+        &state,
+        actor,
+        id,
+        req.email.as_deref(),
+        req.is_sys_admin,
+        req.is_active,
+    )
+    .await
+    {
+        Ok(u) => Json(AdminUserResponse::from(u)).into_response(),
+        Err(msg) => hf_error_response(NeoHubError::BadRequest(msg)),
+    }
+}
+
+async fn handle_reset_user_password(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+    Json(req): Json<AdminResetPasswordRequest>,
+) -> Response {
+    let auth_ctx = match require_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid user uuid".into()));
+    };
+    let actor = auth_ctx.actor_username().unwrap_or("admin");
+    match crate::web_auth::reset_user_password(&state, actor, id, &req.new_password).await {
+        Ok(username) => Json(json!({ "updated": true, "username": username })).into_response(),
+        Err(msg) => hf_error_response(NeoHubError::BadRequest(msg)),
+    }
+}
+
+async fn handle_delete_user(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+) -> Response {
+    let auth_ctx = match require_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid user uuid".into()));
+    };
+    let actor = auth_ctx.actor_username().unwrap_or("admin");
+    match crate::web_auth::delete_managed_user(&state, actor, id).await {
+        Ok(username) => Json(json!({ "deleted": true, "username": username })).into_response(),
+        Err(msg) => hf_error_response(NeoHubError::BadRequest(msg)),
     }
 }
