@@ -38,10 +38,18 @@ pub enum Route {
     Audit {},
 }
 
+const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='sans-serif' font-weight='bold' fill='white'%3EN%3C/text%3E%3C/svg%3E";
+
 #[component]
 pub fn App() -> Element {
     rsx! {
-        style { "{APP_CSS}" }
+        document::Title { "NeoHub — AI Model & Dataset Hub" }
+        document::Link {
+            rel: "icon",
+            r#type: "image/svg+xml",
+            href: FAVICON_DATA_URI,
+        }
+        document::Style { "{APP_CSS}" }
         Router::<Route> {}
     }
 }

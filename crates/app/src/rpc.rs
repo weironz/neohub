@@ -123,7 +123,7 @@ pub async fn fetch_dashboard() -> Result<DashboardStatsDto, ServerFnError> {
     }
 }
 
-#[get("/api/ui/repos")]
+#[get("/api/ui/repos?kind&search")]
 pub async fn fetch_repos(
     kind: Option<String>,
     search: Option<String>,
@@ -149,7 +149,7 @@ pub async fn fetch_repos(
     }
 }
 
-#[get("/api/ui/repo-detail")]
+#[get("/api/ui/repo-detail?repo_type&ns&repo")]
 pub async fn fetch_repo_detail(
     repo_type: String,
     ns: String,
@@ -456,7 +456,7 @@ pub async fn fetch_projects() -> Result<Vec<Project>, ServerFnError> {
     }
 }
 
-#[get("/api/ui/audit")]
+#[get("/api/ui/audit?action")]
 pub async fn fetch_audit_events(action: Option<String>) -> Result<Vec<AuditEvent>, ServerFnError> {
     #[cfg(feature = "server")]
     {

@@ -51,6 +51,9 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         Router::new().route("/healthz", get(move || async move { Json(h) }))
     };
 
+    let favicon_route =
+        || -> Router<()> { Router::new().route("/favicon.ico", get(handle_favicon)) };
+
     let hf_router: Router<()> = neohub_hf_api::router()
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(
@@ -91,6 +94,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
     if cfg.server.data_listen == cfg.server.admin_listen {
         let app: Router<()> = build_ui()
             .merge(health_route())
+            .merge(favicon_route())
             .merge(metrics_router)
             .merge(admin_rest)
             .merge(hf_router);
@@ -115,6 +119,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         let data_app: Router<()> = health_route().merge(hf_router);
         let admin_app: Router<()> = build_ui()
             .merge(health_route())
+            .merge(favicon_route())
             .merge(metrics_router)
             .merge(admin_rest);
 
@@ -140,6 +145,16 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
     }
 
     Ok(())
+}
+
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#6366f1"/><text x="16" y="22" text-anchor="middle" font-size="18" font-family="sans-serif" font-weight="bold" fill="white">N</text></svg>"##;
+
+async fn handle_favicon() -> impl axum::response::IntoResponse {
+    (
+        axum::http::StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        FAVICON_SVG,
+    )
 }
 
 async fn shutdown_signal() {
