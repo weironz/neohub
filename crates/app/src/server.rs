@@ -28,6 +28,26 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
     let state = HfAppState::new(cfg.clone(), db, cas, tracker);
     state.seed_default_upstreams().await?;
 
+    if let Some(pass) = cfg.auth.admin_password.as_deref().filter(|p| !p.is_empty()) {
+        let username = cfg.auth.admin_username.trim();
+        if !username.is_empty()
+            && state
+                .db
+                .auth()
+                .get_user_by_username(username)
+                .await?
+                .is_none()
+        {
+            let hash = neohub_hf_api::auth::hash_password(pass)?;
+            state
+                .db
+                .auth()
+                .create_user(username, None, &hash, true)
+                .await?;
+            info!(username = %username, "Bootstrapped local admin user from NEOHUB_ADMIN_PASSWORD");
+        }
+    }
+
     // Background workers (Redis-less sync queue + hysteresis LRU GC + upstream health probe loop)
     let _worker_tx = neohub_sync::spawn_workers(state.clone(), cfg.server.worker_concurrency);
     let _gc_tx = neohub_sync::spawn_gc_loop(state.clone());
@@ -64,7 +84,11 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
 
     let metrics_router: Router<()> = Router::new()
         .route("/metrics", get(crate::metrics::handle_metrics))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::web_auth::admin_or_session_middleware,
+        ));
 
     let admin_rest: Router<()> = crate::admin_api::admin_router(state.clone()).layer(
         axum::middleware::from_fn(crate::metrics::http_metrics_middleware),
@@ -82,11 +106,15 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
 
     let build_ui = || -> Router<()> {
         let r = Router::new();
-        if has_public_dir {
+        let app = if has_public_dir {
             r.serve_dioxus_application(ui_cfg.clone(), App)
         } else {
             r.serve_api_application(ui_cfg.clone(), App)
-        }
+        };
+        app.layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::web_auth::ui_auth_middleware,
+        ))
     };
 
     let (sd_tx, sd_rx) = watch::channel(false);

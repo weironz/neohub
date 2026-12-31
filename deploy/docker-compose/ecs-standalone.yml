@@ -1,4 +1,4 @@
-# NeoHub Aliyun ECS standalone deployment (SQLite WAL + local filesystem CAS)
+# NeoHub Aliyun ECS standalone deployment (SQLite WAL + local filesystem CAS + Traefik HTTPS)
 # Deployed by GitHub Actions under /data/neohub with zero external Docker Hub image dependencies.
 # Configuration and secrets live in /data/neohub/.env (never committed).
 
@@ -19,14 +19,30 @@ services:
       RUST_LOG: ${RUST_LOG:-info,neohub=info}
       NEOHUB_SITE_ID: ${NEOHUB_SITE_ID:-ecs-cn}
       NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:?NEOHUB_ADMIN_TOKEN is required}
+      NEOHUB_ADMIN_USERNAME: ${NEOHUB_ADMIN_USERNAME:-admin}
+      NEOHUB_ADMIN_PASSWORD: ${NEOHUB_ADMIN_PASSWORD:-}
       HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
     ports:
-      - "${NEOHUB_BIND_HOST:-0.0.0.0}:${NEOHUB_PORT:-8080}:8080"
+      - "${NEOHUB_BIND_HOST:-127.0.0.1}:${NEOHUB_PORT:-8080}:8080"
     volumes:
       - /data/neohub/data:/data/neohub
+    networks:
+      - traefik-network
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 15s
       timeout: 5s
       start_period: 10s
       retries: 5
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-network
+      - traefik.http.routers.neohub.entrypoints=websecure
+      - traefik.http.routers.neohub.rule=Host(`${NEOHUB_DOMAIN:?NEOHUB_DOMAIN is required}`)
+      - traefik.http.routers.neohub.tls=true
+      - traefik.http.routers.neohub.tls.certresolver=letsencrypt
+      - traefik.http.services.neohub.loadbalancer.server.port=8080
+
+networks:
+  traefik-network:
+    external: true

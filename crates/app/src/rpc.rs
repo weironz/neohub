@@ -57,6 +57,109 @@ pub struct CreateUpstreamInput {
     pub auth_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSessionDto {
+    pub authenticated: bool,
+    pub username: Option<String>,
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginInput {
+    pub mode: String,
+    pub username: String,
+    pub password: String,
+    pub token: String,
+}
+
+#[get("/api/ui/auth/me")]
+pub async fn fetch_auth_session() -> Result<AuthSessionDto, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let headers = dioxus::fullstack::FullstackContext::current()
+            .map(|fc| fc.parts_mut().headers.clone())
+            .unwrap_or_default();
+        match crate::web_auth::verify_session_or_admin(&ctx.state, &headers).await {
+            Some(id) => Ok(AuthSessionDto {
+                authenticated: true,
+                username: Some(id.username),
+                is_admin: id.is_admin,
+            }),
+            None => Ok(AuthSessionDto {
+                authenticated: false,
+                username: None,
+                is_admin: false,
+            }),
+        }
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/auth/login")]
+pub async fn login_rpc(input: LoginInput) -> Result<AuthSessionDto, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let id = crate::web_auth::authenticate_login(
+            &ctx.state,
+            &input.mode,
+            &input.username,
+            &input.password,
+            &input.token,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+
+        if let Some(fc) = dioxus::fullstack::FullstackContext::current() {
+            let secure = {
+                let parts = fc.parts_mut();
+                crate::web_auth::is_https_request(&parts.headers)
+            };
+            let cookie =
+                crate::web_auth::sign_session_cookie(&ctx.state, &id.username, id.is_admin, secure);
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&cookie) {
+                fc.add_response_header(axum::http::header::SET_COOKIE, hv);
+            }
+        }
+
+        Ok(AuthSessionDto {
+            authenticated: true,
+            username: Some(id.username),
+            is_admin: id.is_admin,
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/auth/logout")]
+pub async fn logout_rpc() -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        if let Some(fc) = dioxus::fullstack::FullstackContext::current() {
+            let secure = {
+                let parts = fc.parts_mut();
+                crate::web_auth::is_https_request(&parts.headers)
+            };
+            let cookie = crate::web_auth::clear_session_cookie(secure);
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&cookie) {
+                fc.add_response_header(axum::http::header::SET_COOKIE, hv);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
 #[get("/api/ui/dashboard")]
 pub async fn fetch_dashboard() -> Result<DashboardStatsDto, ServerFnError> {
     #[cfg(feature = "server")]

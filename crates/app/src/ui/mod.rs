@@ -3,13 +3,18 @@
 pub mod dashboard;
 pub mod governance;
 pub mod layout;
+pub mod login;
 pub mod repo_detail;
 pub mod repos;
 pub mod sync_jobs;
 pub mod upstreams;
 
+use crate::rpc::{fetch_auth_session, AuthSessionDto};
 use dioxus::prelude::*;
 use layout::Shell;
+
+#[derive(Clone, Copy)]
+pub struct AuthState(pub Signal<Option<AuthSessionDto>>);
 
 #[derive(Clone, Routable, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Route {
@@ -42,6 +47,21 @@ const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 
 #[component]
 pub fn App() -> Element {
+    let mut auth_sig: Signal<Option<AuthSessionDto>> = use_signal(|| None);
+    use_context_provider(|| AuthState(auth_sig));
+
+    use_effect(move || {
+        spawn(async move {
+            let sess = fetch_auth_session().await.unwrap_or(AuthSessionDto {
+                authenticated: false,
+                username: None,
+                is_admin: false,
+            });
+            auth_sig.set(Some(sess));
+        });
+    });
+
+    let current = auth_sig();
     rsx! {
         document::Title { "NeoHub — AI Model & Dataset Hub" }
         document::Link {
@@ -50,7 +70,27 @@ pub fn App() -> Element {
             href: FAVICON_DATA_URI,
         }
         document::Style { "{APP_CSS}" }
-        Router::<Route> {}
+        match current {
+            None => rsx! {
+                div { class: "login-wrap",
+                    div { class: "login-card", style: "text-align: center;",
+                        div { class: "brand", style: "padding: 0 0 8px;",
+                            "Neo"
+                            span { "Hub" }
+                        }
+                        div { class: "kpi-meta", "Checking session..." }
+                    }
+                }
+            },
+            Some(sess) if !sess.authenticated => rsx! {
+                login::LoginPage {
+                    on_logged_in: move |s| auth_sig.set(Some(s)),
+                }
+            },
+            Some(_) => rsx! {
+                Router::<Route> {}
+            },
+        }
     }
 }
 
@@ -183,4 +223,28 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .md-body pre { background: var(--bg); padding: 12px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
 .md-body code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84em; }
+.login-wrap {
+  min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: radial-gradient(circle at top, #17213d 0%, var(--bg) 60%);
+}
+.login-card {
+  width: 100%; max-width: 400px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 14px; padding: 28px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.tab-row {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  background: var(--bg); padding: 4px; border-radius: 10px;
+  border: 1px solid var(--border); margin-bottom: 18px;
+}
+.tab-btn {
+  border: none; background: transparent; color: var(--muted);
+  padding: 8px 10px; border-radius: 7px; cursor: pointer;
+  font-size: 0.86rem; font-weight: 600;
+}
+.tab-btn.active { background: var(--surface-2); color: #fff; }
+.field { margin-bottom: 14px; }
+.sidebar-footer {
+  margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border);
+}
 "#;

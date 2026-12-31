@@ -155,6 +155,10 @@ impl Default for GcConfig {
 pub struct AuthConfig {
     #[serde(default)]
     pub admin_token: Option<String>,
+    #[serde(default = "default_admin_username")]
+    pub admin_username: String,
+    #[serde(default)]
+    pub admin_password: Option<String>,
     #[serde(default = "default_hmac_secret")]
     pub hmac_secret: String,
     #[serde(default = "default_allow_anon_public_read")]
@@ -167,6 +171,8 @@ impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             admin_token: None,
+            admin_username: default_admin_username(),
+            admin_password: None,
             hmac_secret: default_hmac_secret(),
             allow_anonymous_public_read: default_allow_anon_public_read(),
             allow_anonymous_proxy_cache: default_allow_anon_proxy(),
@@ -240,6 +246,9 @@ fn default_gc_interval_secs() -> u64 {
 }
 fn default_orphan_ttl_secs() -> u64 {
     3600
+}
+fn default_admin_username() -> String {
+    "admin".to_string()
 }
 fn default_hmac_secret() -> String {
     "neohub-dev-hmac-secret-change-in-production".to_string()
@@ -354,6 +363,16 @@ impl NeoHubConfig {
         if let Ok(v) = std::env::var("NEOHUB_ADMIN_TOKEN") {
             if !v.is_empty() {
                 self.auth.admin_token = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("NEOHUB_ADMIN_USERNAME") {
+            if !v.trim().is_empty() {
+                self.auth.admin_username = v.trim().to_string();
+            }
+        }
+        if let Ok(v) = std::env::var("NEOHUB_ADMIN_PASSWORD") {
+            if !v.is_empty() {
+                self.auth.admin_password = Some(v);
             }
         }
         if let Ok(v) = std::env::var("NEOHUB_HMAC_SECRET") {
