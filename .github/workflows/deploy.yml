@@ -1,0 +1,183 @@
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published release tag to deploy (e.g. v0.0.1)"
+        required: true
+        type: string
+      acr_namespace:
+        description: "Optional ACR namespace (only needed if ACR_URL secret contains only the registry host)"
+        required: false
+        default: ""
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to deploy (e.g. v0.0.1)"
+        required: true
+        type: string
+      acr_namespace:
+        description: "Optional ACR namespace (only needed if ACR_URL secret contains only the registry host)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-ecs:
+    name: Deploy to Aliyun ECS (/data/neohub)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-ecs-neohub
+      cancel-in-progress: false
+    steps:
+      - name: Validate release tag
+        id: ver
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must match vX.Y.Z, got '$TAG'"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tagged deployment manifests
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ver.outputs.tag }}
+
+      - name: Deploy via SSH and Docker Compose
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          ACR_URL: ${{ secrets.ACR_URL }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_NAMESPACE: ${{ inputs.acr_namespace }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "$ACR_URL" && -n "$ACR_USERNAME" && -n "$ACR_PASSWORD" ]] \
+            || { echo "::error::Missing ACR_URL, ACR_USERNAME, or ACR_PASSWORD secret"; exit 1; }
+          [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]] \
+            || { echo "::error::Missing DEPLOY_HOST, DEPLOY_SSH_KEY, or DEPLOY_KNOWN_HOSTS secret"; exit 1; }
+
+          CLEAN_URL="${ACR_URL#https://}"
+          CLEAN_URL="${CLEAN_URL#http://}"
+          CLEAN_URL="${CLEAN_URL%/}"
+          ACR_REGISTRY="${CLEAN_URL%%/*}"
+          REST="${CLEAN_URL#"$ACR_REGISTRY"}"
+          REST="${REST#/}"
+          if [[ -z "$REST" ]]; then
+            [[ -n "$ACR_NAMESPACE" ]] || { echo "::error::ACR_URL has no namespace path; include '<registry>/<namespace>' in ACR_URL or pass acr_namespace input"; exit 1; }
+            ACR_REPO="${ACR_REGISTRY}/${ACR_NAMESPACE%/}/neohub"
+          elif [[ "$REST" != */* ]]; then
+            ACR_REPO="${ACR_REGISTRY}/${REST}/neohub"
+          else
+            ACR_REPO="${ACR_REGISTRY}/${REST}"
+          fi
+          ACR_IMAGE="${ACR_REPO}:${TAG}"
+          test -n "$ACR_REGISTRY" && test -n "$ACR_IMAGE"
+
+          if [[ "$DEPLOY_HOST" == *@* ]]; then
+            SSH_TARGET="$DEPLOY_HOST"
+          else
+            [[ -n "$DEPLOY_USER" ]] || { echo "::error::Missing DEPLOY_USER secret"; exit 1; }
+            SSH_TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+          fi
+
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/neohub-ssh.XXXXXX")
+          trap 'rm -f -- "$ssh_dir/id_key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/id_key"
+          chmod 600 "$ssh_dir/id_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 644 "$ssh_dir/known_hosts"
+
+          SSH_OPTS=(
+            -i "$ssh_dir/id_key"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o StrictHostKeyChecking=yes
+            -o ConnectTimeout=15
+          )
+
+          # 1. Prepare /data/neohub layout and initialize or atomically update .env preserving existing values
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -s -- '$ACR_IMAGE' '$TAG'" <<'REMOTE_PREP'
+          set -euo pipefail
+          ACR_IMAGE="$1"
+          TAG="$2"
+          if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+
+          $SUDO mkdir -p /data/neohub/data/cas /data/neohub/data/cache
+          $SUDO chown -R 10001:10001 /data/neohub/data
+
+          if ! $SUDO test -f /data/neohub/.env; then
+            RAND_HEX=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+            umask 077
+            printf 'NEOHUB_SITE_ID=ecs-cn\nNEOHUB_PORT=8080\nNEOHUB_BIND_HOST=0.0.0.0\nRUST_LOG=info,neohub=info\nNEOHUB_ADMIN_TOKEN=nh_admin_%s\nNEOHUB_IMAGE=%s\nNEOHUB_VERSION=%s\n' \
+              "$RAND_HEX" "$ACR_IMAGE" "$TAG" | $SUDO tee /data/neohub/.env >/dev/null
+            $SUDO chmod 600 /data/neohub/.env
+            echo "Initialized /data/neohub/.env with a generated NEOHUB_ADMIN_TOKEN"
+          else
+            umask 077
+            {
+              $SUDO grep -v -E '^(NEOHUB_IMAGE|NEOHUB_VERSION)=' /data/neohub/.env || true
+              printf 'NEOHUB_IMAGE=%s\nNEOHUB_VERSION=%s\n' "$ACR_IMAGE" "$TAG"
+            } | $SUDO tee /data/neohub/.env.tmp >/dev/null
+            $SUDO chmod 600 /data/neohub/.env.tmp
+            $SUDO mv /data/neohub/.env.tmp /data/neohub/.env
+            echo "Updated NEOHUB_IMAGE and NEOHUB_VERSION in /data/neohub/.env"
+          fi
+          REMOTE_PREP
+
+          # 2. Upload ECS standalone docker-compose.yml
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            'if [ "$(id -u)" -eq 0 ]; then cat > /data/neohub/docker-compose.yml; else sudo tee /data/neohub/docker-compose.yml >/dev/null; fi' \
+            < deploy/docker-compose/ecs-standalone.yml
+
+          # 3. Login to ACR over stdin (password never appears in argv or logs)
+          printf '%s' "$ACR_PASSWORD" | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            "if docker info >/dev/null 2>&1; then docker login '$ACR_REGISTRY' --username '$ACR_USERNAME' --password-stdin; else sudo docker login '$ACR_REGISTRY' --username '$ACR_USERNAME' --password-stdin; fi"
+
+          # 4. Pull image from ACR, recreate container, logout cleanly, and verify healthz version
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -s -- '$ACR_REGISTRY' '$VERSION'" <<'REMOTE_DEPLOY'
+          set -euo pipefail
+          ACR_REGISTRY="$1"
+          VERSION="$2"
+          if docker info >/dev/null 2>&1; then DOCKER="docker"; else DOCKER="sudo docker"; fi
+          trap '$DOCKER logout "$ACR_REGISTRY" >/dev/null 2>&1 || true' EXIT
+
+          cd /data/neohub
+          $DOCKER compose --env-file .env pull neohub
+          $DOCKER compose --env-file .env up -d --remove-orphans
+
+          HEALTH="starting"
+          for i in $(seq 1 30); do
+            HEALTH=$($DOCKER inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' neohub 2>/dev/null || echo "missing")
+            if [ "$HEALTH" = "healthy" ]; then
+              echo "neohub container healthy on attempt $i"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTH" != "healthy" ]; then
+            echo "neohub container failed to become healthy (status=$HEALTH)"
+            $DOCKER logs --tail 50 neohub || true
+            exit 1
+          fi
+
+          BODY=$($DOCKER exec neohub curl -fsS http://127.0.0.1:8080/healthz)
+          echo "healthz: $BODY"
+          echo "$BODY" | grep -q '"status":"ok"'
+          echo "$BODY" | grep -q "\"version\":\"$VERSION\""
+          REMOTE_DEPLOY
