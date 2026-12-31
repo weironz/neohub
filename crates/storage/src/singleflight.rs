@@ -166,51 +166,23 @@ impl InflightTransfer {
 
                 // Read up to FOLLOWER_SLICE_SIZE within the current ready chunk
                 let to_read = (chunk_end - cursor + 1).min(FOLLOWER_SLICE_SIZE as u64) as usize;
-                let path = if let Some(sha) = &resolved_sha {
-                    match cas.local_blob_path(sha) {
-                        Ok(Some(p)) => p,
-                        _ => tx.staging_path.clone(),
-                    }
+                let read_res = if let Some(sha) = &resolved_sha {
+                    read_from_final_cas(&cas, sha, cursor, to_read).await
                 } else {
-                    tx.staging_path.clone()
+                    match read_slice(&tx.staging_path, cursor, to_read).await {
+                        Ok(b) => Ok(b),
+                        // Leader may have promoted & removed staging_path before setting terminal_state.
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            match tx.wait_terminal().await {
+                                Ok(sha) => read_from_final_cas(&cas, &sha, cursor, to_read).await,
+                                Err(err) => Err(io::Error::other(err.to_string())),
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
                 };
-
-                // Open and pread slice; if staging was renamed to final CAS right before open, fall back to final path!
-                let read_res = read_slice(&path, cursor, to_read).await;
                 let bytes = match read_res {
                     Ok(b) => b,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        let fallback_sha = {
-                            let term = tx.terminal_state.read().await;
-                            term.as_ref().and_then(|r| r.as_ref().ok().cloned())
-                        };
-                        if let Some(sha) = fallback_sha {
-                            match cas.local_blob_path(&sha) {
-                                Ok(Some(fp)) => match read_slice(&fp, cursor, to_read).await {
-                                    Ok(b) => b,
-                                    Err(e2) => {
-                                        return Some((Err(e2), (tx, cas, rx, guard, end + 1, end)));
-                                    }
-                                },
-                                _ => match cas
-                                    .operator()
-                                    .read_with(&CasStore::blob_key(&sha).unwrap_or_default())
-                                    .range(cursor..(cursor + to_read as u64))
-                                    .await
-                                {
-                                    Ok(buf) => buf.to_bytes(),
-                                    Err(e2) => {
-                                        return Some((
-                                            Err(io::Error::other(e2)),
-                                            (tx, cas, rx, guard, end + 1, end),
-                                        ));
-                                    }
-                                },
-                            }
-                        } else {
-                            return Some((Err(e), (tx, cas, rx, guard, end + 1, end)));
-                        }
-                    }
                     Err(e) => {
                         return Some((Err(e), (tx, cas, rx, guard, end + 1, end)));
                     }
@@ -242,6 +214,26 @@ impl InflightTransfer {
                 }
                 return Err(NeoHubError::Upstream("inflight channel closed".into()));
             }
+        }
+    }
+}
+
+async fn read_from_final_cas(
+    cas: &CasStore,
+    sha: &str,
+    offset: u64,
+    len: usize,
+) -> io::Result<Bytes> {
+    match cas.local_blob_path(sha) {
+        Ok(Some(fp)) => read_slice(&fp, offset, len).await,
+        _ => {
+            let key = CasStore::blob_key(sha).map_err(|e| io::Error::other(e.to_string()))?;
+            cas.operator()
+                .read_with(&key)
+                .range(offset..(offset + len as u64))
+                .await
+                .map(|buf| buf.to_bytes())
+                .map_err(io::Error::other)
         }
     }
 }
