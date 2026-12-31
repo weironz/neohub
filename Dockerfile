@@ -21,8 +21,8 @@ ARG DX_VERSION=0.7.12
 ARG BINARYEN_VERSION=129
 RUN ARCH="$(uname -m)" \
     && case "${ARCH}" in \
-        x86_64) DX_TRIPLE="x86_64-unknown-linux-musl"; BIN_ARCH="x86_64-linux" ;; \
-        aarch64|arm64) DX_TRIPLE="aarch64-unknown-linux-musl"; BIN_ARCH="aarch64-linux" ;; \
+        x86_64) DX_TRIPLE="x86_64-unknown-linux-gnu"; BIN_ARCH="x86_64-linux" ;; \
+        aarch64|arm64) DX_TRIPLE="aarch64-unknown-linux-gnu"; BIN_ARCH="aarch64-linux" ;; \
         *) echo "Unsupported arch: ${ARCH}" && exit 1 ;; \
     esac \
     && mkdir -p /tmp/dx-dist "/root/.local/share/.dx/tools/binaryen-${BINARYEN_VERSION}/bin" \
