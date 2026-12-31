@@ -51,7 +51,7 @@ impl UpstreamClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90))
-            .user_agent("neohub/0.1.0")
+            .user_agent(concat!("neohub/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("failed to build reqwest client");
         Self { http }

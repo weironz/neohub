@@ -1,0 +1,32 @@
+# NeoHub Aliyun ECS standalone deployment (SQLite WAL + local filesystem CAS)
+# Deployed by GitHub Actions under /data/neohub with zero external Docker Hub image dependencies.
+# Configuration and secrets live in /data/neohub/.env (never committed).
+
+services:
+  neohub:
+    image: ${NEOHUB_IMAGE:?NEOHUB_IMAGE is required}
+    container_name: neohub
+    restart: unless-stopped
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:8080
+      - --db-url
+      - sqlite:///data/neohub/meta.db?mode=rwc
+      - --storage-fs-root
+      - /data/neohub/cas
+    environment:
+      RUST_LOG: ${RUST_LOG:-info,neohub=info}
+      NEOHUB_SITE_ID: ${NEOHUB_SITE_ID:-ecs-cn}
+      NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:?NEOHUB_ADMIN_TOKEN is required}
+      HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
+    ports:
+      - "${NEOHUB_BIND_HOST:-0.0.0.0}:${NEOHUB_PORT:-8080}:8080"
+    volumes:
+      - /data/neohub/data:/data/neohub
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5

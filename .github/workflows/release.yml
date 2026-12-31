@@ -1,100 +1,404 @@
 name: Release
 
 on:
-  workflow_dispatch:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to v<Cargo.toml version>, e.g. v0.0.1)"
+        required: false
+        default: ""
+        type: string
+      deploy_ecs:
+        description: "Deploy published ACR image to Aliyun ECS (/data/neohub)"
+        required: false
+        default: true
+        type: boolean
+      acr_namespace:
+        description: "Optional ACR namespace (only needed if ACR_URL secret contains only the registry host)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
-  build-binaries:
-    name: Build binary (${{ matrix.arch }})
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            arch: x86_64-unknown-linux-gnu
-            dx_flag: ""
-          - os: ubuntu-24.04-arm
-            arch: aarch64-unknown-linux-gnu
-            dx_flag: ""
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - name: Install system build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates
-      - name: Install dioxus-cli
-        run: cargo install --locked dioxus-cli --version 0.7.12
-      - name: Build Dioxus fullstack release
-        run: dx build --release --platform web --package neohub
-      - name: Build standalone neohub-cli release
-        run: cargo build --release -p neohub-cli
-      - name: Package tarballs
-        run: |
-          mkdir -p dist/neohub-${{ matrix.arch }}
-          cp target/dx/neohub/release/web/server dist/neohub-${{ matrix.arch }}/neohub
-          cp -r target/dx/neohub/release/web/public dist/neohub-${{ matrix.arch }}/public
-          tar -C dist -czf "neohub-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz" "neohub-${{ matrix.arch }}"
-          mkdir -p dist/neohub-cli-${{ matrix.arch }}
-          cp target/release/neohub-cli dist/neohub-cli-${{ matrix.arch }}/neohub-cli
-          tar -C dist -czf "neohub-cli-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz" "neohub-cli-${{ matrix.arch }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neohub-${{ matrix.arch }}
-          path: |
-            neohub-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz
-            neohub-cli-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz
+  ci-gate:
+    name: CI Quality Gate
+    uses: ./.github/workflows/ci.yml
 
-  build-docker:
-    name: Build & push multi-arch container image
+  release-and-push:
+    name: Build, Publish Release & Push Images
+    needs: [ci-gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      acr_registry: ${{ steps.acr.outputs.registry }}
+      acr_image: ${{ steps.acr.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        if: github.event_name == 'push'
+      - name: Checkout source
+        uses: actions/checkout@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-      - uses: docker/build-push-action@v6
+          fetch-depth: 0
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Resolve and validate version
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v${VERSION}"
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must match vX.Y.Z, got '$TAG'"; exit 1; }
+          [[ "$TAG" == "v${VERSION}" ]] || { echo "::error::Cargo.toml version ($VERSION) does not match tag ($TAG)"; exit 1; }
+          SHA=$(git rev-parse HEAD)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Preparing release $TAG (Cargo.toml $VERSION) at $SHA"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build verified linux/amd64 container image
+        uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'push' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: neohub:release
+          labels: |
+            org.opencontainers.image.revision=${{ steps.ver.outputs.sha }}
+            org.opencontainers.image.version=${{ steps.ver.outputs.tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  publish-release:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-binaries, build-docker]
+      - name: Smoke test neohub and neohub-cli inside built image
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          SERVER_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub neohub:release --version)
+          CLI_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub-cli neohub:release --version)
+          echo "server: $SERVER_VER"
+          echo "cli:    $CLI_VER"
+          test "$SERVER_VER" = "neohub $VERSION"
+          test "$CLI_VER" = "neohub-cli $VERSION"
+
+      - name: Extract and package release binaries
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist "dist/neohub-${TAG}-linux-x86_64" "dist/neohub-cli-${TAG}-linux-x86_64"
+          CID=$(docker create neohub:release)
+          trap 'docker rm "$CID" >/dev/null 2>&1 || true' EXIT
+          docker cp "$CID:/usr/local/bin/neohub" "dist/neohub-${TAG}-linux-x86_64/neohub"
+          docker cp "$CID:/usr/local/bin/public" "dist/neohub-${TAG}-linux-x86_64/public"
+          docker cp "$CID:/usr/local/bin/neohub-cli" "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli"
+          chmod 0755 "dist/neohub-${TAG}-linux-x86_64/neohub" "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli"
+          cp "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli" "dist/neohub-cli-${TAG}-linux-x86_64-bin"
+          mv "dist/neohub-cli-${TAG}-linux-x86_64-bin" "dist/neohub-cli-${TAG}-linux-x86_64.bin"
+          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/neohub-${TAG}-linux-x86_64.tar.gz" "neohub-${TAG}-linux-x86_64"
+          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/neohub-cli-${TAG}-linux-x86_64.tar.gz" "neohub-cli-${TAG}-linux-x86_64"
+          rm -rf "dist/neohub-${TAG}-linux-x86_64" "dist/neohub-cli-${TAG}-linux-x86_64"
+          mv "dist/neohub-cli-${TAG}-linux-x86_64.bin" "dist/neohub-cli-${TAG}-linux-x86_64"
+          chmod 0755 "dist/neohub-cli-${TAG}-linux-x86_64"
+          (
+            cd dist
+            sha256sum \
+              "neohub-${TAG}-linux-x86_64.tar.gz" \
+              "neohub-cli-${TAG}-linux-x86_64.tar.gz" \
+              "neohub-cli-${TAG}-linux-x86_64" \
+              > SHA256SUMS
+            sha256sum -c SHA256SUMS
+            ls -lh
+          )
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: neohub-${{ steps.ver.outputs.tag }}-linux-x86_64
+          if-no-files-found: error
+          path: |
+            dist/neohub-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
+            dist/neohub-cli-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
+            dist/neohub-cli-${{ steps.ver.outputs.tag }}-linux-x86_64
+            dist/SHA256SUMS
+
+      - name: Push verified image to Docker Hub
+        id: dockerhub
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]] || { echo "::error::Missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret"; exit 1; }
+          REPO="${DOCKERHUB_USERNAME}/neohub"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          trap 'docker logout >/dev/null 2>&1 || true' EXIT
+          docker tag neohub:release "${REPO}:${TAG}"
+          docker tag neohub:release "${REPO}:latest"
+          docker push "${REPO}:${TAG}"
+          docker push "${REPO}:latest"
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+          echo "Pushed Docker Hub images: ${REPO}:${TAG}, ${REPO}:latest"
+
+      - name: Push verified image to Aliyun ACR
+        id: acr
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          ACR_URL: ${{ secrets.ACR_URL }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_NAMESPACE: ${{ inputs.acr_namespace }}
+        run: |
+          set -euo pipefail
+          [[ -n "$ACR_URL" && -n "$ACR_USERNAME" && -n "$ACR_PASSWORD" ]] || { echo "::error::Missing ACR_URL, ACR_USERNAME, or ACR_PASSWORD secret"; exit 1; }
+          CLEAN_URL="${ACR_URL#https://}"
+          CLEAN_URL="${CLEAN_URL#http://}"
+          CLEAN_URL="${CLEAN_URL%/}"
+          ACR_REGISTRY="${CLEAN_URL%%/*}"
+          REST="${CLEAN_URL#"$ACR_REGISTRY"}"
+          REST="${REST#/}"
+          if [[ -z "$REST" ]]; then
+            [[ -n "$ACR_NAMESPACE" ]] || { echo "::error::ACR_URL has no namespace path; include '<registry>/<namespace>' in ACR_URL or pass acr_namespace input"; exit 1; }
+            ACR_REPO="${ACR_REGISTRY}/${ACR_NAMESPACE%/}/neohub"
+          elif [[ "$REST" != */* ]]; then
+            ACR_REPO="${ACR_REGISTRY}/${REST}/neohub"
+          else
+            ACR_REPO="${ACR_REGISTRY}/${REST}"
+          fi
+          printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" --username "$ACR_USERNAME" --password-stdin
+          trap 'docker logout "$ACR_REGISTRY" >/dev/null 2>&1 || true' EXIT
+          docker tag neohub:release "${ACR_REPO}:${TAG}"
+          docker tag neohub:release "${ACR_REPO}:latest"
+          docker push "${ACR_REPO}:${TAG}"
+          docker push "${ACR_REPO}:latest"
+          echo "registry=$ACR_REGISTRY" >> "$GITHUB_OUTPUT"
+          echo "repo=$ACR_REPO" >> "$GITHUB_OUTPUT"
+          echo "image=${ACR_REPO}:${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ACR images: ${ACR_REPO}:${TAG}, ${ACR_REPO}:latest"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          SHA: ${{ steps.ver.outputs.sha }}
+          DH_REPO: ${{ steps.dockerhub.outputs.repo }}
+          ACR_REPO: ${{ steps.acr.outputs.repo }}
+        run: |
+          set -euo pipefail
+          cd dist
+          prev=$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || true)
+          if [[ -z "$prev" || "$prev" == "$TAG" ]]; then
+            changes=$(git log --no-merges -n 20 --format='- %s (`%h`)' "$SHA")
+          elif git rev-parse -q --verify "refs/tags/${prev}^{commit}" >/dev/null; then
+            changes=$(git log --no-merges --format='- %s (`%h`)' "refs/tags/${prev}..${SHA}")
+            [[ -n "$changes" ]] || changes="_No non-merge commits since \`${prev}\`._"
+          else
+            changes="_Unable to resolve previous tag \`${prev}\`._"
+          fi
+
+          cat <<EOF > notes.md
+          NeoHub **${TAG}** (commit \`${SHA}\`).
+
+          ## Assets
+
+          - \`neohub-${TAG}-linux-x86_64.tar.gz\` — NeoHub server binary + Dioxus 0.7 web console assets (\`public/\`)
+          - \`neohub-cli-${TAG}-linux-x86_64.tar.gz\` — Standalone lightweight CLI & stdio MCP server archive
+          - \`neohub-cli-${TAG}-linux-x86_64\` — Standalone \`neohub-cli\` executable
+          - \`SHA256SUMS\` — SHA-256 checksums (\`sha256sum -c SHA256SUMS\`)
+
+          ## Container Images
+
+          - Docker Hub: \`${DH_REPO}:${TAG}\`, \`${DH_REPO}:latest\`
+          - Aliyun ACR: \`${ACR_REPO}:${TAG}\`, \`${ACR_REPO}:latest\`
+
+          ## Changes
+
+          ${changes}
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "neohub-${TAG}-linux-x86_64.tar.gz" \
+              "neohub-cli-${TAG}-linux-x86_64.tar.gz" \
+              "neohub-cli-${TAG}-linux-x86_64" \
+              SHA256SUMS \
+              --clobber
+          else
+            gh release create "$TAG" --target "$SHA" \
+              --title "NeoHub ${TAG}" \
+              --notes-file notes.md \
+              "neohub-${TAG}-linux-x86_64.tar.gz#NeoHub Server (${TAG}, linux/amd64)" \
+              "neohub-cli-${TAG}-linux-x86_64.tar.gz#NeoHub CLI & stdio MCP archive (${TAG}, linux/amd64)" \
+              "neohub-cli-${TAG}-linux-x86_64#NeoHub CLI standalone binary (${TAG}, linux/amd64)" \
+              "SHA256SUMS#SHA-256 Checksums"
+          fi
+          gh release view "$TAG" --json tagName,url,assets \
+            --jq '{tag: .tagName, url: .url, assets: [.assets[].name]}'
+
+  deploy-ecs:
+    name: Deploy to Aliyun ECS (/data/neohub)
+    needs: [release-and-push]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_ecs == true }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-ecs-neohub
+      cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          path: artifacts
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*.tar.gz
-          generate_release_notes: true
+          ref: ${{ needs.release-and-push.outputs.tag }}
+
+      - name: Deploy via SSH and Docker Compose
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          ACR_REGISTRY: ${{ needs.release-and-push.outputs.acr_registry }}
+          ACR_IMAGE: ${{ needs.release-and-push.outputs.acr_image }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          TAG: ${{ needs.release-and-push.outputs.tag }}
+          VERSION: ${{ needs.release-and-push.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]] \
+            || { echo "::error::Missing DEPLOY_HOST, DEPLOY_SSH_KEY, or DEPLOY_KNOWN_HOSTS secret"; exit 1; }
+          if [[ "$DEPLOY_HOST" == *@* ]]; then
+            SSH_TARGET="$DEPLOY_HOST"
+          else
+            [[ -n "$DEPLOY_USER" ]] || { echo "::error::Missing DEPLOY_USER secret"; exit 1; }
+            SSH_TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+          fi
+
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/neohub-ssh.XXXXXX")
+          trap 'rm -f -- "$ssh_dir/id_key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/id_key"
+          chmod 600 "$ssh_dir/id_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 644 "$ssh_dir/known_hosts"
+
+          SSH_OPTS=(
+            -i "$ssh_dir/id_key"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o StrictHostKeyChecking=yes
+            -o ConnectTimeout=15
+          )
+
+          # 1. Prepare /data/neohub layout and initialize/update .env preserving existing values
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -s -- '$ACR_IMAGE' '$TAG'" <<'REMOTE_PREP'
+          set -euo pipefail
+          ACR_IMAGE="$1"
+          TAG="$2"
+          if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+
+          $SUDO mkdir -p /data/neohub/data/cas /data/neohub/data/cache
+          $SUDO chown -R 10001:10001 /data/neohub/data
+
+          if ! $SUDO test -f /data/neohub/.env; then
+            RAND_HEX=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+            umask 077
+            printf 'NEOHUB_SITE_ID=ecs-cn\nNEOHUB_PORT=8080\nNEOHUB_BIND_HOST=0.0.0.0\nRUST_LOG=info,neohub=info\nNEOHUB_ADMIN_TOKEN=nh_admin_%s\nNEOHUB_IMAGE=%s\nNEOHUB_VERSION=%s\n' \
+              "$RAND_HEX" "$ACR_IMAGE" "$TAG" | $SUDO tee /data/neohub/.env >/dev/null
+            $SUDO chmod 600 /data/neohub/.env
+            echo "Initialized /data/neohub/.env with a generated NEOHUB_ADMIN_TOKEN"
+          else
+            $SUDO python3 - "$ACR_IMAGE" "$TAG" <<'PY'
+          import sys
+          from pathlib import Path
+          img, tag = sys.argv[1], sys.argv[2]
+          p = Path("/data/neohub/.env")
+          lines = p.read_text().splitlines()
+          out = []
+          seen_img = False
+          seen_ver = False
+          for line in lines:
+              if line.startswith("NEOHUB_IMAGE="):
+                  out.append(f"NEOHUB_IMAGE={img}")
+                  seen_img = True
+              elif line.startswith("NEOHUB_VERSION="):
+                  out.append(f"NEOHUB_VERSION={tag}")
+                  seen_ver = True
+              else:
+                  out.append(line)
+          if not seen_img:
+              out.append(f"NEOHUB_IMAGE={img}")
+          if not seen_ver:
+              out.append(f"NEOHUB_VERSION={tag}")
+          p.write_text("\n".join(out) + "\n")
+          PY
+            $SUDO chmod 600 /data/neohub/.env
+            echo "Updated NEOHUB_IMAGE and NEOHUB_VERSION in /data/neohub/.env"
+          fi
+          REMOTE_PREP
+
+          # 2. Upload ECS standalone docker-compose.yml
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            'if [ "$(id -u)" -eq 0 ]; then cat > /data/neohub/docker-compose.yml; else sudo tee /data/neohub/docker-compose.yml >/dev/null; fi' \
+            < deploy/docker-compose/ecs-standalone.yml
+
+          # 3. Login to ACR over stdin (password never appears in argv or logs)
+          printf '%s' "$ACR_PASSWORD" | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            "if docker info >/dev/null 2>&1; then docker login '$ACR_REGISTRY' --username '$ACR_USERNAME' --password-stdin; else sudo docker login '$ACR_REGISTRY' --username '$ACR_USERNAME' --password-stdin; fi"
+
+          # 4. Pull image from ACR, recreate container, logout cleanly, and verify healthz version
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -s -- '$ACR_REGISTRY' '$VERSION'" <<'REMOTE_DEPLOY'
+          set -euo pipefail
+          ACR_REGISTRY="$1"
+          VERSION="$2"
+          if docker info >/dev/null 2>&1; then DOCKER="docker"; else DOCKER="sudo docker"; fi
+          trap '$DOCKER logout "$ACR_REGISTRY" >/dev/null 2>&1 || true' EXIT
+
+          cd /data/neohub
+          $DOCKER compose --env-file .env pull neohub
+          $DOCKER compose --env-file .env up -d --remove-orphans
+
+          HEALTH="starting"
+          for i in $(seq 1 30); do
+            HEALTH=$($DOCKER inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' neohub 2>/dev/null || echo "missing")
+            if [ "$HEALTH" = "healthy" ]; then
+              echo "neohub container healthy on attempt $i"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTH" != "healthy" ]; then
+            echo "neohub container failed to become healthy (status=$HEALTH)"
+            $DOCKER logs --tail 50 neohub || true
+            exit 1
+          fi
+
+          BODY=$($DOCKER exec neohub curl -fsS http://127.0.0.1:8080/healthz)
+          echo "healthz: $BODY"
+          echo "$BODY" | grep -q '"status":"ok"'
+          echo "$BODY" | grep -q "\"version\":\"$VERSION\""
+          REMOTE_DEPLOY

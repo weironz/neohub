@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "neohub"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2952,7 +2952,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-db"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "neohub-types",
@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-hf-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "argon2",
  "axum",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-storage"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-sync"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "neohub-types"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "serde",
