@@ -156,6 +156,7 @@ neohub upstream list
 neohub project list
 neohub token list
 neohub audit list --action repo.pull --limit 20
+neohub update --check        # 检查 CLI 自更新（neohub update 直接升级）
 # 任意命令支持 --json 输出原始 JSON 便于脚本/CI 解析
 ```
 
@@ -233,7 +234,7 @@ just deploy-remote user@neohub-node /opt/neohub
 | **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
 | **[06](docs/06-development-plan.md)** | **完整工程开发计划与里程碑验收清单（M0–M4）** | 按 Crate、模块文件、双数据库 CI、Mock HF/Xet 测试夹具与并发压测门禁拆解的逐项可执行研发 Checklist |
 | **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
-| **[08](docs/08-cli-installation-and-usage.md)** | **`neohub` CLI 下载安装与基本使用** | `curl \| sh` 一键安装与手动安装、版本升级/卸载、认证配置、命令速查、stdio/HTTP MCP 接入与排障 |
+| **[08](docs/08-cli-installation-and-usage.md)** | **`neohub` CLI 下载安装与基本使用** | `curl \| sh` 一键安装与手动安装、`neohub update` 自更新、认证配置、命令速查、stdio/HTTP MCP 接入与排障 |
 
 ---
 

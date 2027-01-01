@@ -85,6 +85,18 @@ enum Commands {
         #[command(subcommand)]
         action: AuditAction,
     },
+    /// Check for and install NeoHub CLI updates
+    Update {
+        /// Only check for updates without installing
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release tag (e.g. v0.0.4); allows downgrade/reinstall
+        #[arg(long, value_name = "TAG")]
+        to: Option<String>,
+        /// GitHub repository slug hosting releases (default: weironz/neohub)
+        #[arg(long, env = "NEOHUB_REPO")]
+        repo: Option<String>,
+    },
     /// Run a local stdio MCP server forwarding tools/resources to NeoHub
     Mcp,
 }
@@ -272,16 +284,70 @@ fn parse_project_scopes(spec: Option<String>) -> BTreeMap<String, Vec<String>> {
     map
 }
 
+async fn handle_update_command(
+    check: bool,
+    to: Option<&str>,
+    repo: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    if check {
+        let result = neohub_cli::update::check_for_update(repo, to).await?;
+        if as_json {
+            print_json(&result)?;
+        } else if result.update_available {
+            println!(
+                "Update available: neohub {} -> {} (run `neohub update` to install)",
+                result.current, result.latest
+            );
+        } else {
+            println!(
+                "neohub {} is up to date (latest release: {}).",
+                result.current, result.latest
+            );
+        }
+        return Ok(());
+    }
+
+    let result = neohub_cli::update::self_update(repo, to).await?;
+    if as_json {
+        print_json(&result)?;
+    } else if result.updated {
+        let path = result
+            .path
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "neohub".to_string());
+        println!(
+            "Updated neohub {} -> {} ({path})",
+            result.current,
+            result.target.trim_start_matches(['v', 'V'])
+        );
+    } else {
+        println!(
+            "neohub {} is already up to date (target: {}).",
+            result.current, result.target
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();
-    let client = NeoHubClient::new(&cli.endpoint, cli.token, cli.timeout_secs)?;
     let as_json = cli.json;
 
+    if let Commands::Update { check, to, repo } = &cli.command {
+        handle_update_command(*check, to.as_deref(), repo.as_deref(), as_json).await?;
+        return Ok(());
+    }
+
+    let client = NeoHubClient::new(&cli.endpoint, cli.token, cli.timeout_secs)?;
+
     match cli.command {
+        Commands::Update { .. } => unreachable!("update command is handled before client setup"),
         Commands::Mcp => {
             mcp::run_stdio_server(client).await?;
         }

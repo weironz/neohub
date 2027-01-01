@@ -86,14 +86,23 @@ neohub --version
 
 ### 2.4 升级与卸载
 
+已安装 `neohub` 后，推荐直接使用内置自更新命令升级（无需重新执行安装脚本，详见下一节）：
+
 ```bash
-# 升级到最新版：重新执行一键安装即可（覆盖原二进制）
+neohub update              # 升级到最新 Release
+neohub update --check      # 仅检查是否有新版本
+neohub update --to v0.0.4  # 安装指定版本（也支持降级/重装）
+```
+
+也可以重新执行一键安装脚本覆盖安装：
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh
+```
 
-# 升级到指定版本
-curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh -s -- v0.0.4
+卸载：
 
-# 卸载
+```bash
 rm -f /usr/local/bin/neohub      # 或你的 NEOHUB_INSTALL_DIR 下的 neohub
 ```
 
@@ -101,7 +110,57 @@ CLI 不保存本地配置文件，状态全部来自环境变量/命令行参数
 
 ---
 
-## 三、配置与认证
+## 三、自更新（`neohub update`）
+
+`neohub` 内置自更新能力，直接从 GitHub Releases 拉取对应平台资产并替换当前可执行文件：
+
+```bash
+# 检查是否有新版本（不修改本地文件；适合定时巡检/CI）
+neohub update --check
+neohub update --check --json
+
+# 升级到最新 Release
+neohub update
+
+# 安装指定版本（允许降级或强制重装）
+neohub update --to v0.0.4
+
+# 覆盖 GitHub 仓库（镜像/私有 fork，也可通过 NEOHUB_REPO 环境变量设置）
+neohub update --repo owner/neohub
+```
+
+### 3.1 命令参数
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--check` | 仅解析最新 Release 并与当前版本比较，不下载、不替换 |
+| `--to <TAG>` | 指定目标版本（`v0.0.4` 或 `0.0.4`）；与当前版本相同时不执行替换，不同时按指定版本替换（支持降级/重装） |
+| `--repo <owner/repo>` | GitHub 仓库 slug，默认 `weironz/neohub`，也可用环境变量 `NEOHUB_REPO` |
+| `--json`（全局） | 输出结构化 JSON，便于脚本解析 |
+
+JSON 输出示例：
+
+```json
+{
+  "current": "0.0.3",
+  "latest": "v0.0.4",
+  "update_available": true
+}
+```
+
+### 3.2 执行流程与安全保证
+
+1. 解析目标版本：未指定 `--to` 时请求 GitHub `releases/latest` 重定向得到最新 tag；
+2. 下载 `neohub-<tag>-linux-x86_64`（对 `v0.0.3` 及更早版本自动回退旧资产名 `neohub-cli-<tag>-linux-x86_64`）；
+3. **强制校验 SHA-256**：下载同版本 `SHA256SUMS` 并比对，缺失校验文件或哈希不匹配会立即中止，绝不替换；
+4. 原子替换：在目标可执行文件同目录写入临时文件（权限 `0755`）后 `rename` 覆盖原文件；失败会自动清理临时文件；
+5. 仅支持 `linux-x86_64`；只替换 CLI 自身，不影响服务端容器、配置或数据。
+
+> 权限提示：若 `neohub` 安装在 `/usr/local/bin` 等 root 目录，需使用 `sudo neohub update`；普通用户可安装到 `~/.local/bin` 后自行更新。
+
+---
+
+## 四、配置与认证
 
 `neohub` 通过环境变量或全局参数指定服务端地址与访问令牌：
 
@@ -132,7 +191,7 @@ neohub whoami      # GET /api/whoami-v2
 
 ---
 
-## 四、常用命令速查
+## 五、常用命令速查
 
 所有命令均支持 `--json` 输出结构化 JSON。以下示例默认已配置 `NEOHUB_ENDPOINT` 与 `NEOHUB_TOKEN`：
 
@@ -173,15 +232,19 @@ neohub upstream probe <upstream-uuid>
 # 7. 运维与审计
 neohub gc run
 neohub audit list --action repo.pull --limit 20
+
+# 8. CLI 自更新
+neohub update --check
+neohub update
 ```
 
 > 各子命令的完整参数以 `neohub <command> --help` 为准，例如 `neohub sync prewarm --help`、`neohub token issue --help`。
 
 ---
 
-## 五、接入 AI Agent（MCP 协议）
+## 六、接入 AI Agent（MCP 协议）
 
-### 5.1 本地 stdio MCP（推荐 IDE / Coding Agent 使用）
+### 6.1 本地 stdio MCP（推荐 IDE / Coding Agent 使用）
 
 `neohub mcp` 启动本地 stdio MCP Server，通过 HTTP 转发至远端 NeoHub：
 
@@ -202,7 +265,7 @@ neohub audit list --action repo.pull --limit 20
 
 若 `neohub` 安装在非默认 `PATH` 目录，`command` 请填写绝对路径（如 `/root/.local/bin/neohub`）。
 
-### 5.2 远程 Streamable HTTP MCP
+### 6.2 远程 Streamable HTTP MCP
 
 服务端管理面同时挂载 `/mcp`（与数据面物理隔离，Bearer 管理员鉴权），可直接用 `curl` 验证：
 
@@ -215,7 +278,7 @@ curl -fsS -X POST "http://neohub.example.com:9090/mcp" \
 
 ---
 
-## 六、常见问题排查
+## 七、常见问题排查
 
 | 现象 | 排查要点 |
 | :--- | :--- |
@@ -227,6 +290,9 @@ curl -fsS -X POST "http://neohub.example.com:9090/mcp" \
 | `401 Unauthorized` | 检查 `NEOHUB_TOKEN` 是否有效、未过期且具备 `Admin` 权限（`nh_a_*` 或 `NEOHUB_ADMIN_TOKEN`） |
 | `404` / `400` 或管理命令失败但 `/healthz` 正常 | `NEOHUB_ENDPOINT` 指向了纯数据面端口：双监听模式下请改为 `admin_listen`（默认 `9090`）；合并监听模式下与管理面同端口 |
 | `neohub mcp` 在 Agent 中启动失败 | 确认 Agent 运行环境能读取到 `NEOHUB_ENDPOINT` / `NEOHUB_TOKEN`，且 `command` 指向实际安装路径 |
+| `neohub update` 报 `self-update is currently only supported on Linux x86_64` | 自更新仅支持 Linux x86_64 预编译二进制；其他平台请从源码构建 |
+| `neohub update` 报 `failed to create temporary file ... check directory permissions` | 当前用户对 `neohub` 所在目录无写权限，使用 `sudo neohub update` 或重新安装到有写权限的目录 |
+| `neohub update` 报 `SHA-256 checksum mismatch` 或 `does not provide SHA256SUMS` | 下载内容异常或该 Release 缺少校验文件，自更新会拒绝替换；请重试或先用安装脚本手动安装并核对 `SHA256SUMS` |
 
 ---
 

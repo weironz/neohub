@@ -25,3 +25,5 @@ url = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 rustls = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
