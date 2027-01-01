@@ -70,6 +70,7 @@ globset = "0.4"
 tar = "0.4"
 zstd = "0.13"
 pulldown-cmark = "0.12"
+ammonia = "4"
 
 # Concurrency
 dashmap = "6"

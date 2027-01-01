@@ -280,11 +280,24 @@ fn render_markdown_safe(md: &str) -> String {
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     let parser = Parser::new_ext(md, opts);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
-    // Strip raw <script> tags as basic defense-in-depth
-    out.replace("<script", "&lt;script")
-        .replace("</script>", "&lt;/script&gt;")
+    let mut rendered = String::new();
+    html::push_html(&mut rendered, parser);
+
+    // Sanitize with ammonia. Rationale:
+    // - The default builder keeps a strict tag whitelist (p/em/strong/code/pre/
+    //   blockquote/ul/ol/li/a/img/h1-h6/table/thead/tbody/tr/th/td/br/hr/span, ...)
+    //   and drops script/iframe/object/embed/form entirely.
+    // - The default attribute whitelist contains no event handlers (onerror,
+    //   onclick, ...) and no `style`, so CSS-based or JS-based payloads cannot
+    //   survive sanitization.
+    // - `url_schemes` is pinned explicitly to http/https/mailto so that
+    //   `javascript:` / `data:` / `vbscript:` URLs are rejected.
+    // - `link_rel` forces `rel="noopener noreferrer"` on every surviving anchor
+    //   to prevent reverse-tabnabbing.
+    let mut cleaner = ammonia::Builder::default();
+    cleaner.url_schemes(["http", "https", "mailto"].into_iter().collect());
+    cleaner.link_rel(Some("noopener noreferrer"));
+    cleaner.clean(&rendered).to_string()
 }
 
 #[post("/api/ui/repo-pin")]
@@ -925,5 +938,111 @@ pub async fn delete_user_rpc(user_id: String) -> Result<String, ServerFnError> {
     #[cfg(not(feature = "server"))]
     {
         unreachable!()
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod readme_sanitizer_tests {
+    use super::render_markdown_safe;
+
+    #[test]
+    fn script_tag_is_removed() {
+        let out = render_markdown_safe("before\n\n<script>alert(1)</script>\n\nafter");
+        assert!(!out.contains("<script"), "output: {out}");
+        assert!(!out.contains("alert(1)"), "output: {out}");
+        assert!(
+            out.contains("before") && out.contains("after"),
+            "output: {out}"
+        );
+    }
+
+    #[test]
+    fn event_handler_attributes_are_stripped() {
+        let out = render_markdown_safe("<img src=x onerror=alert(1)>");
+        assert!(!out.contains("onerror"), "output: {out}");
+        assert!(!out.contains("alert(1)"), "output: {out}");
+        assert!(out.contains("<img"), "output: {out}");
+        assert!(out.contains("src="), "output: {out}");
+    }
+
+    #[test]
+    fn inline_event_attributes_are_stripped() {
+        let out = render_markdown_safe("<p onclick=\"alert(1)\">hello</p>");
+        assert!(!out.contains("onclick"), "output: {out}");
+        assert!(out.contains("hello"), "output: {out}");
+    }
+
+    #[test]
+    fn style_attribute_is_stripped() {
+        let out = render_markdown_safe("<span style=\"color:red\">text</span>");
+        assert!(!out.contains("style"), "output: {out}");
+        assert!(out.contains("text"), "output: {out}");
+    }
+
+    #[test]
+    fn iframe_is_removed() {
+        let out = render_markdown_safe("a\n\n<iframe src=\"https://evil.example\"></iframe>\n\nb");
+        assert!(!out.contains("<iframe"), "output: {out}");
+        assert!(!out.contains("evil.example"), "output: {out}");
+        assert!(out.contains("a") && out.contains("b"), "output: {out}");
+    }
+
+    #[test]
+    fn dangerous_tags_are_removed() {
+        let out = render_markdown_safe(
+            "<object data=\"x\"></object><embed src=\"x\"><form action=\"x\"></form>",
+        );
+        assert!(!out.contains("<object"), "output: {out}");
+        assert!(!out.contains("<embed"), "output: {out}");
+        assert!(!out.contains("<form"), "output: {out}");
+    }
+
+    #[test]
+    fn javascript_url_is_rejected() {
+        let out = render_markdown_safe("[click](javascript:alert(1))");
+        assert!(!out.to_lowercase().contains("javascript:"), "output: {out}");
+        assert!(out.contains("click"), "output: {out}");
+    }
+
+    #[test]
+    fn data_url_is_rejected() {
+        let out = render_markdown_safe("[x](data:text/html;base64,PHNjcmlwdD4=)");
+        assert!(!out.contains("data:"), "output: {out}");
+    }
+
+    #[test]
+    fn normal_markdown_is_preserved() {
+        let md = "# Title\n\n**bold** and *italic*\n\n```rust\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+        let out = render_markdown_safe(md);
+        assert!(out.contains("<h1>Title</h1>"), "output: {out}");
+        assert!(out.contains("<strong>bold</strong>"), "output: {out}");
+        assert!(out.contains("<em>italic</em>"), "output: {out}");
+        assert!(out.contains("<pre"), "output: {out}");
+        assert!(out.contains("<code>"), "output: {out}");
+        assert!(out.contains("<table>"), "output: {out}");
+        assert!(out.contains("<thead>"), "output: {out}");
+        assert!(out.contains("<tbody>"), "output: {out}");
+        assert!(out.contains("<tr>"), "output: {out}");
+    }
+
+    #[test]
+    fn links_and_images_are_preserved() {
+        let out = render_markdown_safe(
+            "[docs](https://example.com)\n\n![logo](https://example.com/logo.png)",
+        );
+        assert!(
+            out.contains("<a href=\"https://example.com\""),
+            "output: {out}"
+        );
+        assert!(
+            out.contains("<img src=\"https://example.com/logo.png\""),
+            "output: {out}"
+        );
+    }
+
+    #[test]
+    fn links_get_noopener_noreferrer() {
+        let out = render_markdown_safe("[safe](https://example.com)");
+        assert!(out.contains("rel=\"noopener noreferrer\""), "output: {out}");
     }
 }

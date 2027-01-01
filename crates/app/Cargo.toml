@@ -25,6 +25,7 @@ server = [
     "dep:metrics",
     "dep:metrics-exporter-prometheus",
     "dep:pulldown-cmark",
+    "dep:ammonia",
     "dep:anyhow",
     "dep:reqwest",
     "dep:futures",
@@ -70,6 +71,7 @@ rustls = { workspace = true, optional = true }
 metrics = { workspace = true, optional = true }
 metrics-exporter-prometheus = { workspace = true, optional = true }
 pulldown-cmark = { workspace = true, optional = true }
+ammonia = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
@@ -85,3 +87,8 @@ chrono = { workspace = true, optional = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 tower = { workspace = true, features = ["util"] }
+
+# Web/wasm client builds (`web` feature) have no tokio; gloo timers back the
+# UI polling/debounce loops on the browser side (server builds use tokio).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.4", features = ["futures"] }
