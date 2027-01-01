@@ -52,6 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install
 | `NEOHUB_VERSION` 或第一个位置参数 | 最新 GitHub Release | 版本 tag，支持 `v0.0.4` 或 `0.0.4` |
 | `NEOHUB_INSTALL_DIR` | root 或 `/usr/local/bin` 可写时为 `/usr/local/bin`，否则 `~/.local/bin` | 安装目录，不存在会自动创建 |
 | `NEOHUB_REPO` | `weironz/neohub` | 用于镜像/私有 fork 场景覆盖 GitHub 仓库 slug |
+| `NEOHUB_NO_MODIFY_PATH` | 未设置 | 设为 `1` 时跳过自动写入 shell 配置文件（需自行配置 `PATH`） |
 
 脚本执行流程：
 
@@ -59,7 +60,14 @@ curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install
 2. 未指定版本时通过 GitHub `/releases/latest` 重定向解析最新 tag；
 3. 下载 `neohub-<tag>-linux-x86_64`（兼容旧版资产名 `neohub-cli-<tag>-linux-x86_64`，见下方说明）；
 4. 下载同版本 `SHA256SUMS` 并校验二进制 SHA-256；
-5. 安装为 `<INSTALL_DIR>/neohub`（权限 `0755`），并提示是否需要补充 `PATH`。
+5. 安装为 `<INSTALL_DIR>/neohub`（权限 `0755`）；
+6. **自动配置 `PATH`**：若安装目录不在当前 `PATH` 中，按环境自动识别当前/登录 Shell 并幂等写入受管配置块（`# >>> neohub installer PATH >>>`）：
+   - `bash`：`~/.bashrc` 与 `~/.bash_profile`（不存在时写 `~/.profile`）
+   - `zsh`：`~/.zshrc` 与 `~/.zprofile`
+   - `fish`：`~/.config/fish/config.fish`（`fish_add_path -g`）
+   - 其他 POSIX Shell：`~/.profile`
+
+   重复执行不会重复追加；如已手动配置或安装目录已在 `PATH` 中则不做修改。安装脚本无法直接修改父 Shell 的环境变量，配置完成后新开终端即可直接使用 `neohub`，当前终端可按提示执行 `export PATH="<install_dir>:$PATH"` 或 `source` 对应配置文件生效。
 
 > **版本兼容说明**：自 `v0.0.4` 起 CLI 发布资产名为 `neohub-<tag>-linux-x86_64`；`v0.0.3` 及更早版本沿用的是 `neohub-cli-<tag>-linux-x86_64`。安装脚本会自动回退到旧资产名，因此对 `v0.0.3` 也能一键安装（该版本二进制 `--version` 仍显示 `neohub-cli 0.0.3`，升级到新版本后显示 `neohub <version>`）。
 
@@ -282,7 +290,7 @@ curl -fsS -X POST "http://neohub.example.com:9090/mcp" \
 
 | 现象 | 排查要点 |
 | :--- | :--- |
-| `sh: neohub: command not found` | 安装目录未加入 `PATH`。脚本默认在非 root 且 `/usr/local/bin` 不可写时安装到 `~/.local/bin`，执行 `export PATH="$HOME/.local/bin:$PATH"` 或使用 `NEOHUB_INSTALL_DIR=/usr/local/bin sudo sh` 重装 |
+| `sh: neohub: command not found` | 安装脚本默认在非 root 且 `/usr/local/bin` 不可写时安装到 `~/.local/bin`，新版本脚本会自动写入 `~/.bashrc`/`~/.profile`（或 zsh/fish 对应配置）；当前终端尚未加载时执行 `export PATH="$HOME/.local/bin:$PATH"`，或重新登录/新开终端。若曾用旧版脚本安装，重新执行一次一键安装即可自动补全配置，也可用 `NEOHUB_INSTALL_DIR=/usr/local/bin sudo sh` 安装到系统目录 |
 | 安装脚本报 `curl: command not found` | 先安装 `curl`（Debian/Ubuntu：`apt-get install -y curl`；RHEL 系：`yum install -y curl`） |
 | 无法访问 GitHub / 下载超时 | 配置代理或使用内网镜像后手动下载 Release 资产；也可设置 `NEOHUB_REPO` 指向镜像仓库的 fork 并通过 `NEOHUB_VERSION` 指定 tag |
 | 提示 `unsupported OS/architecture` | 目前仅发布 `linux-x86_64` 预编译 CLI；ARM64 或 macOS 请在对应平台从源码构建（`cargo build --release -p neohub-cli`，产物为 `target/release/neohub`） |
