@@ -26,15 +26,15 @@ pub fn UpstreamsPage() -> Element {
         div { class: "card",
             h3 { style: "margin-top:0;", "{t(lang, \"新增 / 更新上游源\", \"Add / Update Upstream\")}" }
             div { class: "form-grid",
-                input { class: "input", placeholder: t(lang, "名称（如 modelscope-cn）", "Name (e.g. modelscope-cn)"), value: "{name}", oninput: move |e| name.set(e.value()) }
-                select { value: "{kind}", onchange: move |e| kind.set(e.value()),
+                input { class: "input", "aria-label": t(lang, "上游源名称", "Upstream name"), placeholder: t(lang, "名称（如 modelscope-cn）", "Name (e.g. modelscope-cn)"), value: "{name}", oninput: move |e| name.set(e.value()) }
+                select { class: "input", "aria-label": t(lang, "上游源类型", "Upstream kind"), value: "{kind}", onchange: move |e| kind.set(e.value()),
                     option { value: "huggingface", "Hugging Face" }
                     option { value: "modelscope", "ModelScope" }
                     option { value: "neohub", "{t(lang, \"兄弟 NeoHub\", \"Peer NeoHub\")}" }
                 }
-                input { class: "input", placeholder: t(lang, "上游地址 URL", "Endpoint URL"), value: "{endpoint}", oninput: move |e| endpoint.set(e.value()) }
-                input { class: "input", placeholder: t(lang, "优先级", "Priority"), value: "{priority}", oninput: move |e| priority.set(e.value()) }
-                input { class: "input", r#type: "password", placeholder: t(lang, "认证令牌（可选）", "Auth Token (optional)"), value: "{token}", oninput: move |e| token.set(e.value()) }
+                input { class: "input", "aria-label": t(lang, "上游地址 URL", "Endpoint URL"), placeholder: t(lang, "上游地址 URL", "Endpoint URL"), value: "{endpoint}", oninput: move |e| endpoint.set(e.value()) }
+                input { class: "input", "aria-label": t(lang, "优先级", "Priority"), placeholder: t(lang, "优先级", "Priority"), value: "{priority}", oninput: move |e| priority.set(e.value()) }
+                input { class: "input", r#type: "password", "aria-label": t(lang, "认证令牌（可选）", "Auth token (optional)"), placeholder: t(lang, "认证令牌（可选）", "Auth Token (optional)"), value: "{token}", oninput: move |e| token.set(e.value()) }
             }
             div { class: "row", style: "margin-top:12px;",
                 button {
@@ -56,16 +56,23 @@ pub fn UpstreamsPage() -> Element {
                     "{t(lang, \"保存上游源\", \"Save Upstream\")}"
                 }
                 if !msg().is_empty() {
-                    span { class: "kpi-meta", "{msg}" }
+                    span { class: "kpi-meta", role: "status", "{msg}" }
                 }
             }
         }
 
         div { class: "card",
             match &*ups_res.read_unchecked() {
-                None => rsx! { div { "{t(lang, \"正在加载上游源...\", \"Loading upstreams...\")}" } },
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 50%;" }
+                        div { class: "skeleton-line", style: "width: 70%;" }
+                        div { class: "skeleton-line", style: "width: 45%;" }
+                    }
+                },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
                 Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
                     table {
                         thead {
                             tr {
@@ -113,6 +120,7 @@ pub fn UpstreamsPage() -> Element {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

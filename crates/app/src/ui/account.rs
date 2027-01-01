@@ -120,8 +120,9 @@ pub fn AccountPage() -> Element {
                 },
                 div { class: "form-grid",
                     div {
-                        label { class: "kpi-label", "{t(lang, \"当前密码\", \"Current Password\")}" }
+                        label { class: "kpi-label", r#for: "pw-current", "{t(lang, \"当前密码\", \"Current Password\")}" }
                         input {
+                            id: "pw-current",
                             class: "input",
                             style: "width: 100%;",
                             r#type: "password",
@@ -132,8 +133,9 @@ pub fn AccountPage() -> Element {
                         }
                     }
                     div {
-                        label { class: "kpi-label", "{t(lang, \"新密码（至少 8 位）\", \"New Password (min 8 chars)\")}" }
+                        label { class: "kpi-label", r#for: "pw-new", "{t(lang, \"新密码（至少 8 位）\", \"New Password (min 8 chars)\")}" }
                         input {
+                            id: "pw-new",
                             class: "input",
                             style: "width: 100%;",
                             r#type: "password",
@@ -144,8 +146,9 @@ pub fn AccountPage() -> Element {
                         }
                     }
                     div {
-                        label { class: "kpi-label", "{t(lang, \"确认新密码\", \"Confirm New Password\")}" }
+                        label { class: "kpi-label", r#for: "pw-confirm", "{t(lang, \"确认新密码\", \"Confirm New Password\")}" }
                         input {
+                            id: "pw-confirm",
                             class: "input",
                             style: "width: 100%;",
                             r#type: "password",
@@ -170,6 +173,7 @@ pub fn AccountPage() -> Element {
                     if !pw_msg().is_empty() {
                         span {
                             class: if pw_is_err() { "badge badge-err" } else { "badge badge-ok" },
+                            role: "status",
                             "{pw_msg}"
                         }
                     }
@@ -183,12 +187,14 @@ pub fn AccountPage() -> Element {
             div { class: "form-grid",
                 input {
                     class: "input",
+                    "aria-label": t(lang, "新账号用户名", "New account username"),
                     placeholder: t(lang, "用户名 (如 ops-admin)", "Username (e.g. ops-admin)"),
                     value: "{create_username}",
                     oninput: move |e| create_username.set(e.value()),
                 }
                 input {
                     class: "input",
+                    "aria-label": t(lang, "新账号邮箱（可选）", "New account email (optional)"),
                     placeholder: t(lang, "邮箱（可选）", "Email (optional)"),
                     value: "{create_email}",
                     oninput: move |e| create_email.set(e.value()),
@@ -196,6 +202,7 @@ pub fn AccountPage() -> Element {
                 input {
                     class: "input",
                     r#type: "password",
+                    "aria-label": t(lang, "初始密码（至少 8 位）", "Initial password (min 8 chars)"),
                     placeholder: t(lang, "初始密码（至少 8 位）", "Initial password (min 8 chars)"),
                     value: "{create_password}",
                     oninput: move |e| create_password.set(e.value()),
@@ -253,6 +260,7 @@ pub fn AccountPage() -> Element {
                 div { style: "margin-top: 10px;",
                     span {
                         class: if admin_is_err() { "badge badge-err" } else { "badge badge-ok" },
+                        role: "status",
                         "{admin_msg}"
                     }
                 }
@@ -271,6 +279,7 @@ pub fn AccountPage() -> Element {
                         class: "input",
                         style: "min-width: 260px;",
                         r#type: "password",
+                        "aria-label": t(lang, "用户新密码（至少 8 位）", "New password for user (min 8 chars)"),
                         placeholder: t(lang, "输入新密码（至少 8 位）", "New password (min 8 chars)"),
                         value: "{reset_pw}",
                         oninput: move |e| reset_pw.set(e.value()),
@@ -325,12 +334,19 @@ pub fn AccountPage() -> Element {
         div { class: "card",
             h3 { style: "margin-top: 0;", "{t(lang, \"账号列表\", \"Accounts\")}" }
             match &*users_res.read_unchecked() {
-                None => rsx! { div { "{t(lang, \"正在加载账号列表...\", \"Loading accounts...\")}" } },
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 40%;" }
+                        div { class: "skeleton-line", style: "width: 70%;" }
+                        div { class: "skeleton-line", style: "width: 55%;" }
+                    }
+                },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{e}" } },
                 Some(Ok(list)) if list.is_empty() => rsx! {
                     div { class: "kpi-meta", "{t(lang, \"暂无数据库账号\", \"No accounts yet.\")}" }
                 },
                 Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
                     table {
                         thead {
                             tr {
@@ -495,6 +511,7 @@ pub fn AccountPage() -> Element {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

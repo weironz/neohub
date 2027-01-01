@@ -87,8 +87,9 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                     },
                     if mode() == "password" {
                         div { class: "field",
-                            label { class: "kpi-label", "{t(lang, \"用户名\", \"Username\")}" }
+                            label { class: "kpi-label", r#for: "login-username", "{t(lang, \"用户名\", \"Username\")}" }
                             input {
+                                id: "login-username",
                                 class: "input",
                                 style: "width: 100%;",
                                 autocomplete: "username",
@@ -98,8 +99,9 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                             }
                         }
                         div { class: "field",
-                            label { class: "kpi-label", "{t(lang, \"密码\", \"Password\")}" }
+                            label { class: "kpi-label", r#for: "login-password", "{t(lang, \"密码\", \"Password\")}" }
                             input {
+                                id: "login-password",
                                 class: "input",
                                 style: "width: 100%;",
                                 r#type: "password",
@@ -111,8 +113,9 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                         }
                     } else {
                         div { class: "field",
-                            label { class: "kpi-label", "{t(lang, \"管理员令牌\", \"Admin Token\")}" }
+                            label { class: "kpi-label", r#for: "login-token", "{t(lang, \"管理员令牌\", \"Admin Token\")}" }
                             input {
+                                id: "login-token",
                                 class: "input mono",
                                 style: "width: 100%;",
                                 r#type: "password",
@@ -125,7 +128,7 @@ pub fn LoginPage(on_logged_in: EventHandler<AuthSessionDto>) -> Element {
                     }
 
                     if !error_msg().is_empty() {
-                        div { class: "badge badge-err", style: "display: block; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;",
+                        div { class: "badge badge-err", role: "status", style: "display: block; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;",
                             "{error_msg}"
                         }
                     }

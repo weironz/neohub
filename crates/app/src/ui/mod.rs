@@ -61,6 +61,21 @@ const THEME_BOOT_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Cross-platform async sleep for UI polling / debounce loops.
+///
+/// Native `server` builds use tokio's timer; web/wasm client builds (`web`
+/// feature, tokio disabled) use gloo timers backed by browser `setTimeout`.
+pub(crate) async fn timer_sleep(d: std::time::Duration) {
+    #[cfg(feature = "server")]
+    {
+        tokio::time::sleep(d).await;
+    }
+    #[cfg(all(target_arch = "wasm32", not(feature = "server")))]
+    {
+        gloo_timers::future::TimeoutFuture::new(d.as_millis() as u32).await;
+    }
+}
+
 #[component]
 pub fn App() -> Element {
     let mut auth_sig: Signal<Option<AuthSessionDto>> = use_signal(|| None);
@@ -401,5 +416,96 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .seg-btn.active {
   background: var(--surface); color: var(--heading);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* === v0.0.5 UI pass === */
+
+/* --- table horizontal scroll --- */
+.table-wrap { overflow-x: auto; }
+.table-wrap td.mono { word-break: break-all; }
+
+/* --- skeleton placeholders --- */
+.skeleton-line {
+  display: block; height: 14px; border-radius: 6px;
+  background: var(--surface-2);
+  animation: skeleton-breathe 1.4s ease-in-out infinite;
+}
+.skeleton-line + .skeleton-line { margin-top: 10px; }
+.skeleton {
+  display: block; border-radius: var(--radius);
+  background: var(--surface-2);
+  animation: skeleton-breathe 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* --- inline busy spinner --- */
+.spinner {
+  display: inline-block; width: 14px; height: 14px;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  border-radius: 50%; vertical-align: -2px;
+  animation: spinner-rotate .7s linear infinite;
+}
+@keyframes spinner-rotate { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .skeleton-line { animation: none; }
+  .spinner { animation: none; }
+}
+
+/* --- active nav highlight (theme-aware via accent tokens) --- */
+.nav-link.active {
+  background: var(--accent-bg); color: var(--accent-fg);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* --- keyboard focus visibility --- */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* --- #16 dark shadow fix: keep light unchanged, lift active chips in dark --- */
+:root[data-theme="dark"] .tab-btn.active,
+:root[data-theme="dark"] .seg-btn.active {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .tab-btn.active,
+  :root[data-theme="system"] .seg-btn.active {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  }
+}
+
+/* --- #10 responsive: <=960px sidebar becomes horizontal top bar --- */
+@media (max-width: 960px) {
+  .shell { flex-direction: column; }
+  .sidebar {
+    width: auto;
+    flex-direction: row; align-items: center;
+    overflow-x: auto; padding: 8px 14px; gap: 2px;
+    border-right: none; border-bottom: 1px solid var(--border);
+  }
+  .nav-section { display: none; }
+  .brand { font-size: 1.05rem; padding: 0 10px 0 0; white-space: nowrap; }
+  .nav-link { white-space: nowrap; }
+  .sidebar-footer {
+    margin-top: 0; margin-left: auto; padding-top: 0; border-top: none;
+    flex-direction: row; align-items: center; gap: 8px;
+    padding-left: 10px;
+  }
+  .sidebar-footer .kpi-meta { display: none; }
+  .sidebar-footer button { width: auto !important; white-space: nowrap; }
+  .content { padding: 16px; max-width: none; }
+}
+
+/* --- #10 responsive: <=600px compact content --- */
+@media (max-width: 600px) {
+  .content { padding: 12px; }
+  .page-title { font-size: 1.3rem; }
+  .form-grid { grid-template-columns: 1fr; }
 }
 "#;

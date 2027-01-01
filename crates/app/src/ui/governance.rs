@@ -25,12 +25,14 @@ pub fn ProjectsPage() -> Element {
             div { class: "row", style: "flex-wrap: wrap; gap: 10px;",
                 input {
                     class: "input",
+                    "aria-label": t(lang, "项目命名空间", "Project namespace"),
                     placeholder: t(lang, "命名空间（如 tenant-acme）", "Namespace (e.g. tenant-acme)"),
                     value: "{name}",
                     oninput: move |e| name.set(e.value()),
                 }
                 select {
                     class: "input",
+                    "aria-label": t(lang, "可见性", "Visibility"),
                     value: "{visibility}",
                     onchange: move |e| visibility.set(e.value()),
                     option { value: "private", "{t(lang, \"私有\", \"Private\")}" }
@@ -38,6 +40,7 @@ pub fn ProjectsPage() -> Element {
                 }
                 select {
                     class: "input",
+                    "aria-label": t(lang, "项目类型", "Project kind"),
                     value: "{kind}",
                     onchange: move |e| kind.set(e.value()),
                     option { value: "hosted", "{t(lang, \"私有托管\", \"Hosted\")}" }
@@ -46,6 +49,7 @@ pub fn ProjectsPage() -> Element {
                 input {
                     class: "input",
                     style: "width: 150px;",
+                    "aria-label": t(lang, "存储配额（GiB，可选）", "Storage quota (GiB, optional)"),
                     placeholder: t(lang, "配额 GiB（可选）", "Quota GiB (opt)"),
                     value: "{quota_gb}",
                     oninput: move |e| quota_gb.set(e.value()),
@@ -79,16 +83,23 @@ pub fn ProjectsPage() -> Element {
                 }
             }
             if !status_msg().is_empty() {
-                div { class: "kpi-meta", style: "margin-top: 8px;", "{status_msg}" }
+                div { class: "kpi-meta", role: "status", style: "margin-top: 8px;", "{status_msg}" }
             }
         }
 
         div { class: "card",
             match &*projects_res.read_unchecked() {
-                None => rsx! { div { "{t(lang, \"正在加载项目...\", \"Loading projects...\")}" } },
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 40%;" }
+                        div { class: "skeleton-line", style: "width: 70%;" }
+                        div { class: "skeleton-line", style: "width: 55%;" }
+                    }
+                },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
                 Some(Ok(list)) if list.is_empty() => rsx! { div { class: "kpi-meta", "{t(lang, \"暂无项目。\", \"No projects yet.\")}" } },
                 Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
                     table {
                         thead {
                             tr {
@@ -110,6 +121,7 @@ pub fn ProjectsPage() -> Element {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -138,6 +150,7 @@ pub fn TokensPage() -> Element {
             div { class: "row", style: "flex-wrap: wrap; gap: 10px;",
                 input {
                     class: "input",
+                    "aria-label": t(lang, "令牌名称", "Token name"),
                     placeholder: t(lang, "令牌名称（如 pod-inst-acme）", "Token name (e.g. pod-inst-acme)"),
                     value: "{name}",
                     oninput: move |e| name.set(e.value()),
@@ -145,6 +158,7 @@ pub fn TokensPage() -> Element {
                 input {
                     class: "input",
                     style: "width: 120px;",
+                    "aria-label": t(lang, "有效期（小时）", "TTL in hours"),
                     placeholder: t(lang, "有效期（小时）", "TTL hours"),
                     value: "{ttl_hours}",
                     oninput: move |e| ttl_hours.set(e.value()),
@@ -152,6 +166,7 @@ pub fn TokensPage() -> Element {
                 input {
                     class: "input",
                     style: "width: 260px;",
+                    "aria-label": t(lang, "项目权限", "Project permissions"),
                     placeholder: t(lang, "项目权限（如 team:read,write）", "Projects (e.g. tenant-acme:read,write)"),
                     value: "{projects_spec}",
                     oninput: move |e| projects_spec.set(e.value()),
@@ -209,21 +224,30 @@ pub fn TokensPage() -> Element {
             if !issued_secret().is_empty() {
                 div {
                     class: "card mono",
+                    role: "status",
                     style: "margin-top: 12px; background: var(--accent-bg); border: 1px solid var(--accent); padding: 10px; word-break: break-all; color: var(--heading);",
                     "{issued_secret}"
                 }
             }
             if !status_msg().is_empty() {
-                div { class: "kpi-meta", style: "margin-top: 8px;", "{status_msg}" }
+                div { class: "kpi-meta", role: "status", style: "margin-top: 8px;", "{status_msg}" }
             }
         }
 
         div { class: "card",
             match &*tokens_res.read_unchecked() {
-                None => rsx! { div { "{t(lang, \"正在加载令牌...\", \"Loading tokens...\")}" } },
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 55%;" }
+                        div { class: "skeleton-line", style: "width: 40%;" }
+                        div { class: "skeleton-line", style: "width: 70%;" }
+                        div { class: "skeleton-line", style: "width: 50%;" }
+                    }
+                },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
                 Some(Ok(list)) if list.is_empty() => rsx! { div { class: "kpi-meta", "{t(lang, \"尚未签发任何令牌。\", \"No scoped tokens issued yet.\")}" } },
                 Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
                     table {
                         thead {
                             tr {
@@ -266,6 +290,7 @@ pub fn TokensPage() -> Element {
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -288,6 +313,7 @@ pub fn AuditPage() -> Element {
             }
             input {
                 class: "input",
+                "aria-label": t(lang, "按动作过滤审计日志", "Filter audit logs by action"),
                 placeholder: t(lang, "按动作过滤（如 repo.pull）", "Filter action (e.g. repo.pull)"),
                 value: "{filter}",
                 oninput: move |e| filter.set(e.value()),
@@ -295,10 +321,18 @@ pub fn AuditPage() -> Element {
         }
         div { class: "card",
             match &*events_res.read_unchecked() {
-                None => rsx! { div { "{t(lang, \"正在加载审计日志...\", \"Loading audit logs...\")}" } },
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 45%;" }
+                        div { class: "skeleton-line", style: "width: 65%;" }
+                        div { class: "skeleton-line", style: "width: 35%;" }
+                        div { class: "skeleton-line", style: "width: 55%;" }
+                    }
+                },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
                 Some(Ok(list)) if list.is_empty() => rsx! { div { class: "kpi-meta", "{t(lang, \"暂无审计记录。\", \"No audit events recorded yet.\")}" } },
                 Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
                     table {
                         thead {
                             tr {
@@ -334,6 +368,7 @@ pub fn AuditPage() -> Element {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

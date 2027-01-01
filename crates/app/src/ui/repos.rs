@@ -1,17 +1,42 @@
+use std::time::Duration;
+
 use super::i18n::{t, use_lang};
 use super::Route;
 use crate::rpc::fetch_repos;
 use dioxus::prelude::*;
 use neohub_types::format_bytes;
 
+/// Debounce window for the repo search input.
+const SEARCH_DEBOUNCE_MS: u64 = 300;
+
+async fn search_debounce_delay() {
+    super::timer_sleep(Duration::from_millis(SEARCH_DEBOUNCE_MS)).await;
+}
+
 #[component]
 pub fn ReposPage(kind: String) -> Element {
     let lang = use_lang();
     let mut query = use_signal(String::new);
+    let mut debounced = use_signal(String::new);
+    // Generation counter: every keystroke bumps it, so a pending delayed task
+    // can detect that it is stale and drop its (outdated) result.
+    let mut search_gen = use_signal(|| 0u64);
+    use_effect(move || {
+        let q = query();
+        let my_gen = *search_gen.peek() + 1;
+        search_gen.set(my_gen);
+        spawn(async move {
+            search_debounce_delay().await;
+            if search_gen() == my_gen {
+                debounced.set(q);
+            }
+        });
+    });
+
     let kind_for_fetch = kind.clone();
     let repos_res = use_resource(move || {
         let k = kind_for_fetch.clone();
-        let q = query();
+        let q = debounced();
         async move { fetch_repos(Some(k), (!q.is_empty()).then_some(q)).await }
     });
 
@@ -38,7 +63,17 @@ pub fn ReposPage(kind: String) -> Element {
         }
 
         match &*repos_res.read_unchecked() {
-            None => rsx! { div { class: "card", "{t(lang, \"正在加载仓库...\", \"Loading repositories...\")}" } },
+            None => rsx! {
+                div { class: "grid-3",
+                    for _ in 0..3 {
+                        div { class: "card",
+                            div { class: "skeleton-line", style: "width: 60%;" }
+                            div { class: "skeleton-line", style: "width: 40%;" }
+                            div { class: "skeleton-line", style: "width: 80%;" }
+                        }
+                    }
+                }
+            },
             Some(Err(e)) => rsx! { div { class: "card badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
             Some(Ok(list)) if list.is_empty() => rsx! {
                 div { class: "card",

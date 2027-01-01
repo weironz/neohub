@@ -1,19 +1,64 @@
+use std::time::Duration;
+
 use super::i18n::{t, use_lang};
 use crate::rpc::fetch_dashboard;
 use dioxus::prelude::*;
 use neohub_types::format_bytes;
 
+const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+
 #[component]
 pub fn DashboardPage() -> Element {
     let lang = use_lang();
-    let stats_res = use_resource(fetch_dashboard);
+
+    // Bump this signal every REFRESH_INTERVAL to re-fetch metrics.
+    let mut refresh = use_signal(|| 0u64);
+    let stats_res = use_resource(move || {
+        let tick = refresh();
+        async move {
+            let _ = tick;
+            fetch_dashboard().await
+        }
+    });
+
+    // #14 auto refresh every 15s
+    use_effect(move || {
+        spawn(async move {
+            loop {
+                super::timer_sleep(REFRESH_INTERVAL).await;
+                refresh += 1;
+            }
+        });
+    });
 
     rsx! {
         h1 { class: "page-title", "{t(lang, \"NeoHub 仪表盘\", \"NeoHub Dashboard\")}" }
         p { class: "page-sub", "{t(lang, \"纯 Rust Hugging Face 模型仓库与 Singleflight 流式穿透缓存\", \"Pure-Rust Hugging Face model registry & Singleflight streaming cache\")}" }
 
         match &*stats_res.read_unchecked() {
-            None => rsx! { div { class: "card", "{t(lang, \"正在加载运行指标...\", \"Loading metrics...\")}" } },
+            None => rsx! {
+                div { class: "grid-4",
+                    div { class: "card",
+                        span { class: "skeleton-line", style: "width: 45%;" }
+                        span { class: "skeleton-line", style: "width: 70%;" }
+                    }
+                    div { class: "card",
+                        span { class: "skeleton-line", style: "width: 55%;" }
+                        span { class: "skeleton-line", style: "width: 40%;" }
+                    }
+                    div { class: "card",
+                        span { class: "skeleton-line", style: "width: 35%;" }
+                        span { class: "skeleton-line", style: "width: 65%;" }
+                    }
+                    div { class: "card",
+                        span { class: "skeleton-line", style: "width: 50%;" }
+                        span { class: "skeleton-line", style: "width: 75%;" }
+                    }
+                }
+                div { class: "card",
+                    span { class: "skeleton-line", style: "width: 30%;" }
+                }
+            },
             Some(Err(e)) => rsx! { div { class: "card badge-err", "{t(lang, \"加载仪表盘失败\", \"Failed to load dashboard\")}: {e}" } },
             Some(Ok(s)) => {
                 let low_pct = s.gc_low_watermark_pct;
