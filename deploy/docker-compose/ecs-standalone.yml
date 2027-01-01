@@ -1,10 +1,13 @@
 # NeoHub Aliyun ECS standalone deployment (SQLite WAL + local filesystem CAS + Traefik HTTPS)
 # Deployed by GitHub Actions under /data/neohub with zero external Docker Hub image dependencies.
 # Configuration and secrets live in /data/neohub/.env (never committed).
+# Usage:
+#   cp deploy/docker-compose/.env.example deploy/docker-compose/.env   # 按需修改
+#   docker compose -f deploy/docker-compose/ecs-standalone.yml up -d
 
 services:
   neohub:
-    image: ${NEOHUB_IMAGE:?NEOHUB_IMAGE is required}
+    image: ${NEOHUB_IMAGE:-willdockerhub/neohub:v0.0.3}
     container_name: neohub
     restart: unless-stopped
     command:
@@ -21,6 +24,7 @@ services:
       NEOHUB_ADMIN_TOKEN: ${NEOHUB_ADMIN_TOKEN:?NEOHUB_ADMIN_TOKEN is required}
       NEOHUB_ADMIN_USERNAME: ${NEOHUB_ADMIN_USERNAME:-admin}
       NEOHUB_ADMIN_PASSWORD: ${NEOHUB_ADMIN_PASSWORD:-}
+      NEOHUB_HMAC_SECRET: ${NEOHUB_HMAC_SECRET:-}
       HF_UPSTREAM_TOKEN: ${HF_UPSTREAM_TOKEN:-}
     ports:
       - "${NEOHUB_BIND_HOST:-127.0.0.1}:${NEOHUB_PORT:-8080}:8080"
