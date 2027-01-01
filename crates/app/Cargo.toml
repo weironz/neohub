@@ -55,6 +55,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
+web-time = { workspace = true }
 
 # Server-only dependencies
 neohub-db = { workspace = true, optional = true }

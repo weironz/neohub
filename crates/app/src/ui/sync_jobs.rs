@@ -23,8 +23,12 @@ pub(crate) fn form_fields_valid(namespace: &str, repository: &str) -> bool {
 /// A Running job whose attempts are exhausted is considered stale (interrupted).
 /// Additionally, a Running job whose heartbeat is older than 120s counts as stale.
 pub(crate) fn is_job_stale(job: &SyncJob) -> bool {
-    let now_ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    // web-time: std's SystemTime::now() panics ("time not implemented") on
+    // wasm32-unknown-unknown, which aborted the whole client runtime the first
+    // time a job row rendered (page freeze). web_time routes to JS Date on wasm
+    // and delegates to std everywhere else.
+    let now_ts = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     is_job_stale_at(job, now_ts)
