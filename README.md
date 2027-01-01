@@ -132,7 +132,15 @@ NeoHub 按职责拆分为两个独立二进制：
 - **`neohub-server`（服务端与本机运维）**：`serve`、`init-admin`、`gc`、`bundle export/import`、`token issue`（直接访问服务端 DB 与 CAS 存储卷）。
 - **`neohub`（轻量远程客户端与 stdio MCP Server）**：无 Dioxus / Axum / SQLx / OpenDAL 依赖，仅通过 HTTP API 与 NeoHub 交互。
 
-### 1. `neohub` 常用命令
+### 1. `neohub` 安装与常用命令
+
+一键安装（Linux x86_64，自动校验 SHA-256，完整说明见 [`docs/08-cli-installation-and-usage.md`](docs/08-cli-installation-and-usage.md)）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh
+```
+
+常用命令：
 
 ```bash
 export NEOHUB_ENDPOINT="http://127.0.0.1:8080"
@@ -224,7 +232,8 @@ just deploy-remote user@neohub-node /opt/neohub
 | **[04](docs/04-storage-and-hf-protocol.md)** | **CAS 存储引擎、Singleflight 流式穿透缓存与 HF 协议规范** | 两级扇出 CAS 布局与水位线 LRU GC、16 MiB 分块位图边拉边发引擎、纯 Rust `safetensors`/`GGUF` 解析器、完整 HF 下载/LFS 上传协议与 Xet 重定向适配 |
 | **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
 | **[06](docs/06-development-plan.md)** | **完整工程开发计划与里程碑验收清单（M0–M4）** | 按 Crate、模块文件、双数据库 CI、Mock HF/Xet 测试夹具与并发压测门禁拆解的逐项可执行研发 Checklist |
-| **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`neohub` CLI、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、`neohub` CLI 与 MCP 接入、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
+| **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
+| **[08](docs/08-cli-installation-and-usage.md)** | **`neohub` CLI 下载安装与基本使用** | `curl \| sh` 一键安装与手动安装、版本升级/卸载、认证配置、命令速查、stdio/HTTP MCP 接入与排障 |
 
 ---
 

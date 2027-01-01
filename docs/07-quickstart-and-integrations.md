@@ -58,99 +58,26 @@ curl -fsS https://neohub.example.com/healthz
 
 ---
 
-## 二、`neohub` CLI 快速入门
+## 二、`neohub` CLI 下载安装与 MCP 接入
 
-`neohub` 是独立的轻量远程管理客户端（无数据库/Web 服务端依赖），同时内置本地 **stdio MCP Server**。
+`neohub` 是独立的轻量远程管理客户端（无数据库/Web 服务端依赖），同时内置本地 **stdio MCP Server**。下载安装、认证、命令速查、MCP 接入与故障排查已独立成篇，详见 **[08. `neohub` CLI 下载安装与基本使用](08-cli-installation-and-usage.md)**。
 
-### 2.1 安装
-
-从 GitHub Releases 下载对应版本的预编译静态二进制：
+一键安装：
 
 ```bash
-VERSION=v0.0.3
-curl -fsSL "https://github.com/weironz/neohub/releases/download/${VERSION}/neohub-${VERSION}-linux-x86_64" \
-  -o /usr/local/bin/neohub
-chmod +x /usr/local/bin/neohub
-neohub --version
+curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh
 ```
 
-### 2.2 认证配置
-
-`neohub` 通过环境变量（或命令行 `--endpoint` / `--token` 参数）进行 Bearer Token 认证：
+快速验证（`NEOHUB_ENDPOINT` 需指向管理面地址：双监听模式下为 `admin_listen` 端口，合并监听模式下与数据面同端口）：
 
 ```bash
-export NEOHUB_ENDPOINT="https://neohub.example.com"
+export NEOHUB_ENDPOINT="http://neohub.example.com:9090"
 export NEOHUB_TOKEN="nh_a_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-```
-
-> **提示**：可在 Web 控制台 **访问令牌 (`/-/tokens`)** 中签发专用管理员 Token（勾选 `Admin`），避免长期分发根 `NEOHUB_ADMIN_TOKEN`。
-
-### 2.3 常用命令速查
-
-所有命令均支持 `--json` 输出结构化 JSON，便于脚本与 CI/CD 解析：
-
-```bash
-# 1. 健康检查与当前身份
 neohub health
-neohub whoami
-
-# 2. 查看全站运行指标（命中率、节省出口带宽、CAS 水位线、队列状态）
 neohub stats
-
-# 3. 仓库浏览、就绪状态与 Pin（免 LRU GC 驱逐）
-neohub repo list --kind model
-neohub repo list --search Qwen
-neohub repo status Qwen/Qwen2.5-7B-Instruct
-neohub repo pin Qwen/Qwen2.5-7B-Instruct
-neohub repo unpin Qwen/Qwen2.5-7B-Instruct
-
-# 4. 后台预热与跨站点复制任务
-neohub sync prewarm Qwen/Qwen2.5-7B-Instruct --revision main --pin
-neohub sync prewarm deepseek-ai/DeepSeek-R1 --allow "*.safetensors,*.json" --ignore "*.bin"
-neohub sync list
-neohub sync get <job-uuid>
-neohub sync cancel <job-uuid>
-neohub sync retry <job-uuid>
-
-# 5. 项目、访问令牌、上游源与运维
-neohub project list
-neohub project create tenant-ai --visibility private --kind hosted --quota-gb 500
-neohub token list
-neohub token issue ci-uploader --ttl-hours 168 --projects "tenant-ai:read,write"
-neohub token revoke <token-uuid>
-neohub upstream list
-neohub upstream probe <upstream-uuid>
-neohub gc run
-neohub audit list --action repo.pull --limit 20
 ```
 
-### 2.4 接入 AI Agent（MCP 协议）
-
-- **方式 1：本地 stdio MCP**（推荐在 IDE / Coding Agent 中使用）：
-
-```json
-{
-  "mcpServers": {
-    "neohub": {
-      "command": "neohub",
-      "args": ["mcp"],
-      "env": {
-        "NEOHUB_ENDPOINT": "https://neohub.example.com",
-        "NEOHUB_TOKEN": "nh_a_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-      }
-    }
-  }
-}
-```
-
-- **方式 2：远程 Streamable HTTP MCP**（挂载在管理端口 `admin_listen` 的 `/mcp`）：
-
-```bash
-curl -fsS -X POST "http://neohub.dc-east.internal:9090/mcp" \
-  -H "Authorization: Bearer ${NEOHUB_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
+远程 Streamable HTTP MCP 挂载在管理面 `/mcp`（与数据面物理隔离，Bearer 管理员鉴权）；本地 stdio MCP 通过 `neohub mcp` 启动，配置示例与完整命令见 [08 篇](08-cli-installation-and-usage.md)。
 
 ---
 
