@@ -3,14 +3,24 @@ use crate::rpc::{cancel_sync_job, fetch_sync_jobs, retry_sync_job, trigger_prewa
 use dioxus::prelude::*;
 use neohub_types::{format_bytes, CreateSyncJobRequest, JobStatus, JobType, RepoKind};
 
+/// Empty by default: fetching all files avoids silently dropping non-standard files such as
+/// `chat_template.jinja`, `LICENSE`, `.gitattributes`, or `.bin`/`.pt` weights required by some
+/// models. Users can still narrow a prewarm with explicit globs.
+pub(crate) fn split_globs(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
 #[component]
 pub fn SyncJobsPage() -> Element {
     let lang = use_lang();
     let mut ns = use_signal(|| "Qwen".to_string());
     let mut repo = use_signal(|| "Qwen2.5-0.5B-Instruct".to_string());
     let mut rev = use_signal(|| "main".to_string());
-    let mut allow = use_signal(|| "*.safetensors,*.json,*.md".to_string());
-    let mut ignore = use_signal(|| "*.bin,*.pt".to_string());
+    let mut allow = use_signal(String::new);
+    let mut ignore = use_signal(String::new);
     let mut pin = use_signal(|| true);
     let mut notice = use_signal(String::new);
     let mut refresh = use_signal(|| 0u32);
@@ -26,12 +36,50 @@ pub fn SyncJobsPage() -> Element {
 
         div { class: "card",
             h3 { style: "margin-top:0;", "{t(lang, \"新建模型预热任务\", \"New Model Prewarm Job\")}" }
+            p { class: "kpi-meta", style: "margin:0 0 12px;",
+                "{t(lang, \"命名空间与仓库名对应 HF 的 owner/repo；包含/排除通配符留空即拉取全部文件，多个模式用逗号分隔。\", \"Namespace and Repository map to the HF owner/repo; leave Allow/Ignore globs empty to fetch every file (separate multiple patterns with commas).\")}"
+            }
             div { class: "form-grid",
-                input { class: "input", placeholder: t(lang, "命名空间", "Namespace"), value: "{ns}", oninput: move |e| ns.set(e.value()) }
-                input { class: "input", placeholder: t(lang, "仓库名", "Repository"), value: "{repo}", oninput: move |e| repo.set(e.value()) }
-                input { class: "input", placeholder: t(lang, "分支/版本", "Revision"), value: "{rev}", oninput: move |e| rev.set(e.value()) }
-                input { class: "input", placeholder: t(lang, "包含通配符（逗号分隔）", "Allow globs (comma)"), value: "{allow}", oninput: move |e| allow.set(e.value()) }
-                input { class: "input", placeholder: t(lang, "排除通配符（逗号分隔）", "Ignore globs (comma)"), value: "{ignore}", oninput: move |e| ignore.set(e.value()) }
+                div {
+                    label { class: "kpi-label", "{t(lang, \"命名空间（owner）\", \"Namespace (owner)\")}" }
+                    input {
+                        class: "input", style: "width: 100%;",
+                        placeholder: t(lang, "例如 zai-org", "e.g. zai-org"),
+                        value: "{ns}", oninput: move |e| ns.set(e.value())
+                    }
+                }
+                div {
+                    label { class: "kpi-label", "{t(lang, \"仓库名（repo）\", \"Repository (repo)\")}" }
+                    input {
+                        class: "input", style: "width: 100%;",
+                        placeholder: t(lang, "例如 GLM-5.4", "e.g. GLM-5.4"),
+                        value: "{repo}", oninput: move |e| repo.set(e.value())
+                    }
+                }
+                div {
+                    label { class: "kpi-label", "{t(lang, \"分支 / 版本\", \"Revision\")}" }
+                    input {
+                        class: "input", style: "width: 100%;",
+                        placeholder: "main",
+                        value: "{rev}", oninput: move |e| rev.set(e.value())
+                    }
+                }
+                div {
+                    label { class: "kpi-label", "{t(lang, \"包含通配符（留空 = 全部文件）\", \"Allow globs (empty = all files)\")}" }
+                    input {
+                        class: "input", style: "width: 100%;",
+                        placeholder: t(lang, "可选，如 *.safetensors,*.json", "Optional, e.g. *.safetensors,*.json"),
+                        value: "{allow}", oninput: move |e| allow.set(e.value())
+                    }
+                }
+                div {
+                    label { class: "kpi-label", "{t(lang, \"排除通配符（可选）\", \"Ignore globs (optional)\")}" }
+                    input {
+                        class: "input", style: "width: 100%;",
+                        placeholder: t(lang, "可选，逗号分隔", "Optional, comma-separated"),
+                        value: "{ignore}", oninput: move |e| ignore.set(e.value())
+                    }
+                }
             }
             div { class: "row", style: "margin-top:12px;",
                 label { class: "row",
@@ -41,17 +89,14 @@ pub fn SyncJobsPage() -> Element {
                 button {
                     class: "btn btn-primary",
                     onclick: move |_| async move {
-                        let split = |s: String| -> Vec<String> {
-                            s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
-                        };
                         let req = CreateSyncJobRequest {
                             job_type: JobType::Prewarm,
                             repo_type: RepoKind::Model,
                             namespace: ns(),
                             repo: repo(),
                             revision: rev(),
-                            allow_patterns: split(allow()),
-                            ignore_patterns: split(ignore()),
+                            allow_patterns: split_globs(&allow()),
+                            ignore_patterns: split_globs(&ignore()),
                             pin: pin(),
                             priority: 100,
                             source_upstream: None,
@@ -146,5 +191,24 @@ pub fn SyncJobsPage() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_globs_allow_every_file() {
+        assert!(split_globs("").is_empty());
+        assert!(split_globs("  ,  ").is_empty());
+    }
+
+    #[test]
+    fn splits_and_trims_comma_separated_globs() {
+        assert_eq!(
+            split_globs(" *.safetensors , *.json , , *.jinja "),
+            vec!["*.safetensors", "*.json", "*.jinja"]
+        );
     }
 }

@@ -79,7 +79,7 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                                         namespace: n,
                                         repo: rp,
                                         revision: "main".into(),
-                                        allow_patterns: vec!["*.safetensors".into(), "*.json".into(), "*.md".into(), "*.gguf".into()],
+                                        allow_patterns: vec![],
                                         ignore_patterns: vec![],
                                         pin: true,
                                         priority: 50,
