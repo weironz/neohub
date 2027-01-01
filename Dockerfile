@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ==============================================================================
-# Stage 1: Builder (Rust + WASM + Dioxus 0.7 Fullstack + neohub-cli)
+# Stage 1: Builder (Rust + WASM + Dioxus 0.7 Fullstack + neohub CLI)
 # ==============================================================================
 FROM rust:1-bookworm AS builder
 
@@ -46,9 +46,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     dx build --release --platform web --package neohub \
     && cargo build --locked --release -p neohub-cli \
     && mkdir -p /out \
-    && cp /src/target/dx/neohub/release/web/server /out/neohub \
-    && cp -r /src/target/dx/neohub/release/web/public /out/public \
-    && cp /src/target/release/neohub-cli /out/neohub-cli
+    && DX_WEB="$(find /src/target/dx -type d -path '*/release/web' | head -n 1)" \
+    && test -n "${DX_WEB}" && test -x "${DX_WEB}/server" \
+    && cp "${DX_WEB}/server" /out/neohub-server \
+    && cp -r "${DX_WEB}/public" /out/public \
+    && cp /src/target/release/neohub /out/neohub
 
 # ==============================================================================
 # Stage 2: Runtime (最小化生产运行镜像，非 root 用户)
@@ -64,9 +66,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /data/neohub/cas /data/neohub/cache /etc/neohub \
     && chown -R neohub:neohub /data/neohub /etc/neohub
 
-COPY --from=builder /out/neohub /usr/local/bin/neohub
+COPY --from=builder /out/neohub-server /usr/local/bin/neohub-server
 COPY --from=builder /out/public /usr/local/bin/public
-COPY --from=builder /out/neohub-cli /usr/local/bin/neohub-cli
+COPY --from=builder /out/neohub /usr/local/bin/neohub
 
 USER neohub
 WORKDIR /data/neohub
@@ -79,5 +81,5 @@ ENV RUST_LOG=info,neohub=info
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 
-ENTRYPOINT ["/usr/local/bin/neohub"]
+ENTRYPOINT ["/usr/local/bin/neohub-server"]
 CMD ["serve", "--config", "/etc/neohub/neohub.toml"]

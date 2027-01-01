@@ -62,7 +62,7 @@ pub async fn handle_jsonrpc(client: &NeoHubClient, req: JsonRpcRequest) -> Optio
             let proto = negotiate_protocol_version(requested);
             Some(JsonRpcResponse::ok(
                 id,
-                initialize_result("neohub-cli-mcp", env!("CARGO_PKG_VERSION"), proto),
+                initialize_result("neohub-mcp", env!("CARGO_PKG_VERSION"), proto),
             ))
         }
         "ping" => Some(JsonRpcResponse::ok(id, json!({}))),

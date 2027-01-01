@@ -25,9 +25,9 @@ mod cli {
 
     #[derive(Parser)]
     #[command(
-        name = "neohub",
+        name = "neohub-server",
         version,
-        about = "NeoHub server daemon and local-storage administration (use neohub-cli for remote API/MCP control)"
+        about = "NeoHub server daemon and local-storage administration (use neohub for remote API/MCP control)"
     )]
     struct Cli {
         #[command(subcommand)]

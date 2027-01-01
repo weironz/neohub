@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(
-    name = "neohub-cli",
+    name = "neohub",
     version,
-    about = "Lightweight remote control CLI and stdio MCP server for NeoHub"
+    about = "NeoHub remote control CLI and stdio MCP server"
 )]
 struct Cli {
     /// NeoHub server endpoint URL

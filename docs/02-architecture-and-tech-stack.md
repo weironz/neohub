@@ -156,7 +156,7 @@ NeoHub 严选经过大规模生产验证的纯 Rust 生态组件，杜绝引入 
 | **密码学与鉴权安全** | `argon2` + `hmac` | `0.5` / `0.12` | `argon2` (Argon2id) 保护本地管理员及用户密码哈希；`SHA-256` 快速校验高频请求中的 `nh_...` Bearer Access Token |
 | **并发原语** | `dashmap` + `bitvec` | `6.1+` / `1.0` | `DashMap` 管理全局活跃 `InflightTransfer` Singleflight 注册表；`BitVec` 紧凑维护百 GB 文件的 16 MiB 分块完成位图 |
 | **可观测性与指标** | `metrics` + `metrics-exporter-prometheus` | `0.24` / `0.16` | 无锁原子计数器暴露 `/metrics` Prometheus 标准指标，配合 `tracing` 结构化日志输出 |
-| **配置管理与 CLI** | `clap` + `figment` (或 `toml`) | `4.5+` | 支持单二进制命令行子命令（`neohub serve`、`neohub bundle export/import`、`neohub gc`）及 TOML + 环境变量分层覆盖配置 |
+| **配置管理与 CLI** | `clap` + `figment` (或 `toml`) | `4.5+` | 支持单二进制命令行子命令（`neohub-server serve`、`neohub-server bundle export/import`、`neohub-server gc`）及 TOML + 环境变量分层覆盖配置 |
 | **二期原生 Git 扩展（可选）** | `gix` (`gitoxide`) | `0.70+` | 纯 Rust Git 实现；一期 99% 场景通过 HF HTTP API + LFS Batch 满足，二期若需兼容裸 `git clone http://...` Smart HTTP 协议可无外部 `git` 进程按需引入 |
 
 ---

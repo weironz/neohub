@@ -279,7 +279,7 @@ flowchart LR
 ### Milestone 4 (M4)：跨站点断点续传复制 + 涉密离线 Bundle + NeoStor 多站点生产集成
 - **核心研发内容**：
   - 实现多上游源（Peer NeoHub / ModelScope / Hugging Face）健康探测与分块级无感自动故障切换（Failover）；
-  - 实现跨站点 Push/Pull 增量复制策略与 `neohub bundle export / import` 涉密离线环境归档工具；
+  - 实现跨站点 Push/Pull 增量复制策略与 `neohub-server bundle export / import` 涉密离线环境归档工具；
   - 交付 `/api/v1/admin/*` 全套平台管理契约，完成与 **`NeoStor`** 中心控制面及多站点（如 `dc-east` / `dc-west` / `dc-global`）`neostor-agent` 的端到端联调（上架预热、显存自动回填、运行时 `HF_ENDPOINT` + 短期受限 Token 自动注入）。
 - **里程碑验收标准（DoD）**：
   - `NeoStor` 模型广场上架新模型后自动触发多站点预热并回填 VRAM 规格，租户一键部署与 MaaS 推理池扩容全部通过站点本地 `NeoHub` 内网线速完成冷启动。

@@ -1,6 +1,6 @@
-# 07. 快速入门指南：控制台、`neohub-cli`、Hugging Face (`hf`) 与 `NeoStor` 对接
+# 07. 快速入门指南：控制台、`neohub` CLI、Hugging Face (`hf`) 与 `NeoStor` 对接
 
-> 本指南面向平台运维、算法工程师与算力平台研发，完整覆盖 **NeoHub 服务端启动与账号安全**、**`neohub-cli` 远程管理与 MCP 接入**、**Hugging Face CLI (`hf`) / SDK / vLLM / SGLang 认证与上传下载**，以及 **`NeoStor` 算力平台控制面对接规范**。  
+> 本指南面向平台运维、算法工程师与算力平台研发，完整覆盖 **NeoHub 服务端启动与账号安全**、**`neohub` CLI 远程管理与 MCP 接入**、**Hugging Face CLI (`hf`) / SDK / vLLM / SGLang 认证与上传下载**，以及 **`NeoStor` 算力平台控制面对接规范**。
 > 文中域名与地址均为示例占位符（如 `https://neohub.example.com`、`http://neohub.dc-east.internal:8080`），实际使用时请替换为你的站点地址。
 
 ---
@@ -32,7 +32,7 @@ export NEOHUB_ADMIN_USERNAME=admin
 export NEOHUB_ADMIN_PASSWORD=ChangeMe_StrongPass123
 export NEOHUB_ADMIN_TOKEN=nh_admin_replace_with_random_hex
 
-neohub serve \
+neohub-server serve \
   --listen 0.0.0.0:8080 \
   --db-url "sqlite:///var/lib/neohub/meta.db?mode=rwc" \
   --storage-fs-root "/var/lib/neohub/cas"
@@ -58,9 +58,9 @@ curl -fsS https://neohub.example.com/healthz
 
 ---
 
-## 二、`neohub-cli` 快速入门
+## 二、`neohub` CLI 快速入门
 
-`neohub-cli` 是独立的轻量远程管理客户端（无数据库/Web 服务端依赖），同时内置本地 **stdio MCP Server**。
+`neohub` 是独立的轻量远程管理客户端（无数据库/Web 服务端依赖），同时内置本地 **stdio MCP Server**。
 
 ### 2.1 安装
 
@@ -68,15 +68,15 @@ curl -fsS https://neohub.example.com/healthz
 
 ```bash
 VERSION=v0.0.3
-curl -fsSL "https://github.com/weironz/neohub/releases/download/${VERSION}/neohub-cli-${VERSION}-linux-x86_64" \
-  -o /usr/local/bin/neohub-cli
-chmod +x /usr/local/bin/neohub-cli
-neohub-cli --version
+curl -fsSL "https://github.com/weironz/neohub/releases/download/${VERSION}/neohub-${VERSION}-linux-x86_64" \
+  -o /usr/local/bin/neohub
+chmod +x /usr/local/bin/neohub
+neohub --version
 ```
 
 ### 2.2 认证配置
 
-`neohub-cli` 通过环境变量（或命令行 `--endpoint` / `--token` 参数）进行 Bearer Token 认证：
+`neohub` 通过环境变量（或命令行 `--endpoint` / `--token` 参数）进行 Bearer Token 认证：
 
 ```bash
 export NEOHUB_ENDPOINT="https://neohub.example.com"
@@ -91,37 +91,37 @@ export NEOHUB_TOKEN="nh_a_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 ```bash
 # 1. 健康检查与当前身份
-neohub-cli health
-neohub-cli whoami
+neohub health
+neohub whoami
 
 # 2. 查看全站运行指标（命中率、节省出口带宽、CAS 水位线、队列状态）
-neohub-cli stats
+neohub stats
 
 # 3. 仓库浏览、就绪状态与 Pin（免 LRU GC 驱逐）
-neohub-cli repo list --kind model
-neohub-cli repo list --search Qwen
-neohub-cli repo status Qwen/Qwen2.5-7B-Instruct
-neohub-cli repo pin Qwen/Qwen2.5-7B-Instruct
-neohub-cli repo unpin Qwen/Qwen2.5-7B-Instruct
+neohub repo list --kind model
+neohub repo list --search Qwen
+neohub repo status Qwen/Qwen2.5-7B-Instruct
+neohub repo pin Qwen/Qwen2.5-7B-Instruct
+neohub repo unpin Qwen/Qwen2.5-7B-Instruct
 
 # 4. 后台预热与跨站点复制任务
-neohub-cli sync prewarm Qwen/Qwen2.5-7B-Instruct --revision main --pin
-neohub-cli sync prewarm deepseek-ai/DeepSeek-R1 --allow "*.safetensors,*.json" --ignore "*.bin"
-neohub-cli sync list
-neohub-cli sync get <job-uuid>
-neohub-cli sync cancel <job-uuid>
-neohub-cli sync retry <job-uuid>
+neohub sync prewarm Qwen/Qwen2.5-7B-Instruct --revision main --pin
+neohub sync prewarm deepseek-ai/DeepSeek-R1 --allow "*.safetensors,*.json" --ignore "*.bin"
+neohub sync list
+neohub sync get <job-uuid>
+neohub sync cancel <job-uuid>
+neohub sync retry <job-uuid>
 
 # 5. 项目、访问令牌、上游源与运维
-neohub-cli project list
-neohub-cli project create tenant-ai --visibility private --kind hosted --quota-gb 500
-neohub-cli token list
-neohub-cli token issue ci-uploader --ttl-hours 168 --projects "tenant-ai:read,write"
-neohub-cli token revoke <token-uuid>
-neohub-cli upstream list
-neohub-cli upstream probe <upstream-uuid>
-neohub-cli gc run
-neohub-cli audit list --action repo.pull --limit 20
+neohub project list
+neohub project create tenant-ai --visibility private --kind hosted --quota-gb 500
+neohub token list
+neohub token issue ci-uploader --ttl-hours 168 --projects "tenant-ai:read,write"
+neohub token revoke <token-uuid>
+neohub upstream list
+neohub upstream probe <upstream-uuid>
+neohub gc run
+neohub audit list --action repo.pull --limit 20
 ```
 
 ### 2.4 接入 AI Agent（MCP 协议）
@@ -132,7 +132,7 @@ neohub-cli audit list --action repo.pull --limit 20
 {
   "mcpServers": {
     "neohub": {
-      "command": "neohub-cli",
+      "command": "neohub",
       "args": ["mcp"],
       "env": {
         "NEOHUB_ENDPOINT": "https://neohub.example.com",
@@ -410,7 +410,7 @@ scrape_configs:
 | 现象 | 排查要点 |
 | :--- | :--- |
 | `hf upload` 报 404 或 Xet 错误 | 确认已设置 `export HF_HUB_DISABLE_XET=1`，并确认目标命名空间已创建且当前 `HF_TOKEN` 具备 `write` 权限。 |
-| `neohub-cli` 返回 `401 Unauthorized` | 检查 `NEOHUB_TOKEN` 是否有效、未过期，且具备 `Admin` 权限（`nh_a_*` 或 `NEOHUB_ADMIN_TOKEN`）。 |
+| `neohub` 返回 `401 Unauthorized` | 检查 `NEOHUB_TOKEN` 是否有效、未过期，且具备 `Admin` 权限（`nh_a_*` 或 `NEOHUB_ADMIN_TOKEN`）。 |
 | 登录 Web 控制台提示账号或密码错误 | 确认账号 `is_active = true` 且为系统管理员（普通用户不可登录管理控制台）；如遗忘密码，可用 `NEOHUB_ADMIN_TOKEN` 登录并在「账号管理」页重置密码。 |
 | `/metrics` 或 `/api/ui/*` 返回 `401` | 这是安全默认行为：`/api/ui/*` 需 Web 会话 Cookie 或管理员 Bearer Token；`/metrics` 需管理员 Bearer Token。 |
 

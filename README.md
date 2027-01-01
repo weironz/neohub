@@ -96,13 +96,13 @@ flowchart LR
 
 ```bash
 # 模式一：边缘 / 单机极简模式（内置 SQLite WAL + 本地 NVMe 目录，零外部依赖）
-neohub serve \
+neohub-server serve \
   --listen 0.0.0.0:8080 \
   --db-url "sqlite:///var/lib/neohub/meta.db?mode=rwc" \
   --storage-fs-root "/nvme0/neohub-cas"
 
 # 模式二：IDC 生产高可用模式（多副本共享 PostgreSQL + RustFS/S3 + 本地 NVMe 热缓存）
-neohub serve --config /etc/neohub/production.toml
+neohub-server serve --config /etc/neohub/production.toml
 ```
 
 ### 2. 推理引擎与开发工具零改造加速
@@ -125,29 +125,29 @@ hf upload internal-team/qwen2.5-72b-medical-sft ./checkpoints/step-4000
 
 ---
 
-## 二进制拆分（`neohub` vs `neohub-cli`）与 MCP 集成
+## 二进制拆分（`neohub-server` vs `neohub`）与 MCP 集成
 
 NeoHub 按职责拆分为两个独立二进制：
 
-- **`neohub`（服务端与本机运维）**：`serve`、`init-admin`、`gc`、`bundle export/import`、`token issue`（直接访问服务端 DB 与 CAS 存储卷）。
-- **`neohub-cli`（轻量远程客户端与 stdio MCP Server）**：无 Dioxus / Axum / SQLx / OpenDAL 依赖，仅通过 HTTP API 与 NeoHub 交互。
+- **`neohub-server`（服务端与本机运维）**：`serve`、`init-admin`、`gc`、`bundle export/import`、`token issue`（直接访问服务端 DB 与 CAS 存储卷）。
+- **`neohub`（轻量远程客户端与 stdio MCP Server）**：无 Dioxus / Axum / SQLx / OpenDAL 依赖，仅通过 HTTP API 与 NeoHub 交互。
 
-### 1. `neohub-cli` 常用命令
+### 1. `neohub` 常用命令
 
 ```bash
 export NEOHUB_ENDPOINT="http://127.0.0.1:8080"
 export NEOHUB_TOKEN="nh_admin_xxxxxxxxxxxxxxxx"
 
-neohub-cli health
-neohub-cli stats
-neohub-cli repo list --kind model
-neohub-cli repo status Qwen/Qwen3-8B-Demo
-neohub-cli repo pin Qwen/Qwen3-8B-Demo
-neohub-cli sync prewarm Qwen/Qwen3-8B --pin
-neohub-cli upstream list
-neohub-cli project list
-neohub-cli token list
-neohub-cli audit list --action repo.pull --limit 20
+neohub health
+neohub stats
+neohub repo list --kind model
+neohub repo status Qwen/Qwen3-8B-Demo
+neohub repo pin Qwen/Qwen3-8B-Demo
+neohub sync prewarm Qwen/Qwen3-8B --pin
+neohub upstream list
+neohub project list
+neohub token list
+neohub audit list --action repo.pull --limit 20
 # 任意命令支持 --json 输出原始 JSON 便于脚本/CI 解析
 ```
 
@@ -164,13 +164,13 @@ curl -fsS -X POST "http://127.0.0.1:9090/mcp" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-- **本地 Coding Agent stdio MCP**（通过 `neohub-cli mcp`）：
+- **本地 Coding Agent stdio MCP**（通过 `neohub mcp`）：
 
 ```json
 {
   "mcpServers": {
     "neohub": {
-      "command": "neohub-cli",
+      "command": "neohub",
       "args": ["mcp"],
       "env": {
         "NEOHUB_ENDPOINT": "http://127.0.0.1:8080",
@@ -224,7 +224,7 @@ just deploy-remote user@neohub-node /opt/neohub
 | **[04](docs/04-storage-and-hf-protocol.md)** | **CAS 存储引擎、Singleflight 流式穿透缓存与 HF 协议规范** | 两级扇出 CAS 布局与水位线 LRU GC、16 MiB 分块位图边拉边发引擎、纯 Rust `safetensors`/`GGUF` 解析器、完整 HF 下载/LFS 上传协议与 Xet 重定向适配 |
 | **[05](docs/05-neostor-integration-and-roadmap.md)** | **与 NeoStor 算力/Token 工厂集成方案及研发路线图** | `NeoStor` 中心控制面与多站点（模拟示例 `dc-east`/`dc-west`/`dc-global`）`NeoHub` 协同接口契约、`neostor-agent` 运行时注入、Prometheus 指标体系与 M1–M4 研发路线图 |
 | **[06](docs/06-development-plan.md)** | **完整工程开发计划与里程碑验收清单（M0–M4）** | 按 Crate、模块文件、双数据库 CI、Mock HF/Xet 测试夹具与并发压测门禁拆解的逐项可执行研发 Checklist |
-| **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`neohub-cli`、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、`neohub-cli` 与 MCP 接入、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
+| **[07](docs/07-quickstart-and-integrations.md)** | **快速入门指南：控制台、`neohub` CLI、`hf` 上传下载与 `NeoStor` 对接** | 控制台初始化与账号密码管理、`neohub` CLI 与 MCP 接入、HF CLI/SDK/vLLM/SGLang 认证上传下载，以及 `NeoStor` 平台集成闭环 |
 
 ---
 

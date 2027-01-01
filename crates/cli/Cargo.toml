@@ -10,7 +10,7 @@ name = "neohub_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "neohub-cli"
+name = "neohub"
 path = "src/main.rs"
 
 [dependencies]

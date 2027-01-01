@@ -90,43 +90,44 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test neohub and neohub-cli inside built image
+      - name: Smoke test neohub-server and neohub inside built image
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          SERVER_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub neohub:release --version)
-          CLI_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub-cli neohub:release --version)
+          SERVER_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub-server neohub:release --version)
+          CLI_VER=$(docker run --rm --network none --entrypoint /usr/local/bin/neohub neohub:release --version)
           echo "server: $SERVER_VER"
           echo "cli:    $CLI_VER"
-          test "$SERVER_VER" = "neohub $VERSION"
-          test "$CLI_VER" = "neohub-cli $VERSION"
+          test "$SERVER_VER" = "neohub-server $VERSION"
+          test "$CLI_VER" = "neohub $VERSION"
 
       - name: Extract and package release binaries
         env:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          mkdir -p dist "dist/neohub-${TAG}-linux-x86_64" "dist/neohub-cli-${TAG}-linux-x86_64"
+          SERVER_DIR="neohub-server-${TAG}-linux-x86_64"
+          CLI_DIR="neohub-${TAG}-linux-x86_64"
+          mkdir -p dist "dist/${SERVER_DIR}" "dist/${CLI_DIR}"
           CID=$(docker create neohub:release)
           trap 'docker rm "$CID" >/dev/null 2>&1 || true' EXIT
-          docker cp "$CID:/usr/local/bin/neohub" "dist/neohub-${TAG}-linux-x86_64/neohub"
-          docker cp "$CID:/usr/local/bin/public" "dist/neohub-${TAG}-linux-x86_64/public"
-          docker cp "$CID:/usr/local/bin/neohub-cli" "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli"
-          chmod 0755 "dist/neohub-${TAG}-linux-x86_64/neohub" "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli"
-          cp "dist/neohub-cli-${TAG}-linux-x86_64/neohub-cli" "dist/neohub-cli-${TAG}-linux-x86_64-bin"
-          mv "dist/neohub-cli-${TAG}-linux-x86_64-bin" "dist/neohub-cli-${TAG}-linux-x86_64.bin"
-          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/neohub-${TAG}-linux-x86_64.tar.gz" "neohub-${TAG}-linux-x86_64"
-          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/neohub-cli-${TAG}-linux-x86_64.tar.gz" "neohub-cli-${TAG}-linux-x86_64"
-          rm -rf "dist/neohub-${TAG}-linux-x86_64" "dist/neohub-cli-${TAG}-linux-x86_64"
-          mv "dist/neohub-cli-${TAG}-linux-x86_64.bin" "dist/neohub-cli-${TAG}-linux-x86_64"
-          chmod 0755 "dist/neohub-cli-${TAG}-linux-x86_64"
+          docker cp "$CID:/usr/local/bin/neohub-server" "dist/${SERVER_DIR}/neohub-server"
+          docker cp "$CID:/usr/local/bin/public" "dist/${SERVER_DIR}/public"
+          docker cp "$CID:/usr/local/bin/neohub" "dist/${CLI_DIR}/neohub"
+          chmod 0755 "dist/${SERVER_DIR}/neohub-server" "dist/${CLI_DIR}/neohub"
+          cp "dist/${CLI_DIR}/neohub" "dist/${CLI_DIR}.bin"
+          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${SERVER_DIR}.tar.gz" "${SERVER_DIR}"
+          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${CLI_DIR}.tar.gz" "${CLI_DIR}"
+          rm -rf "dist/${SERVER_DIR}" "dist/${CLI_DIR}"
+          mv "dist/${CLI_DIR}.bin" "dist/${CLI_DIR}"
+          chmod 0755 "dist/${CLI_DIR}"
           (
             cd dist
             sha256sum \
-              "neohub-${TAG}-linux-x86_64.tar.gz" \
-              "neohub-cli-${TAG}-linux-x86_64.tar.gz" \
-              "neohub-cli-${TAG}-linux-x86_64" \
+              "${SERVER_DIR}.tar.gz" \
+              "${CLI_DIR}.tar.gz" \
+              "${CLI_DIR}" \
               > SHA256SUMS
             sha256sum -c SHA256SUMS
             ls -lh
@@ -135,12 +136,12 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: neohub-${{ steps.ver.outputs.tag }}-linux-x86_64
+          name: neohub-release-${{ steps.ver.outputs.tag }}-linux-x86_64
           if-no-files-found: error
           path: |
+            dist/neohub-server-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
             dist/neohub-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
-            dist/neohub-cli-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
-            dist/neohub-cli-${{ steps.ver.outputs.tag }}-linux-x86_64
+            dist/neohub-${{ steps.ver.outputs.tag }}-linux-x86_64
             dist/SHA256SUMS
 
       - name: Push verified image to Docker Hub
@@ -224,9 +225,9 @@ jobs:
 
           ## Assets
 
-          - \`neohub-${TAG}-linux-x86_64.tar.gz\` — NeoHub server binary + Dioxus 0.7 web console assets (\`public/\`)
-          - \`neohub-cli-${TAG}-linux-x86_64.tar.gz\` — Standalone lightweight CLI & stdio MCP server archive
-          - \`neohub-cli-${TAG}-linux-x86_64\` — Standalone \`neohub-cli\` executable
+          - \`neohub-server-${TAG}-linux-x86_64.tar.gz\` — NeoHub server binary (\`neohub-server\`) + Dioxus 0.7 web console assets (\`public/\`)
+          - \`neohub-${TAG}-linux-x86_64.tar.gz\` — Standalone lightweight CLI & stdio MCP server archive
+          - \`neohub-${TAG}-linux-x86_64\` — Standalone \`neohub\` CLI executable
           - \`SHA256SUMS\` — SHA-256 checksums (\`sha256sum -c SHA256SUMS\`)
 
           ## Container Images
@@ -241,18 +242,18 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
+              "neohub-server-${TAG}-linux-x86_64.tar.gz" \
               "neohub-${TAG}-linux-x86_64.tar.gz" \
-              "neohub-cli-${TAG}-linux-x86_64.tar.gz" \
-              "neohub-cli-${TAG}-linux-x86_64" \
+              "neohub-${TAG}-linux-x86_64" \
               SHA256SUMS \
               --clobber
           else
             gh release create "$TAG" --target "$SHA" \
               --title "NeoHub ${TAG}" \
               --notes-file notes.md \
-              "neohub-${TAG}-linux-x86_64.tar.gz#NeoHub Server (${TAG}, linux/amd64)" \
-              "neohub-cli-${TAG}-linux-x86_64.tar.gz#NeoHub CLI & stdio MCP archive (${TAG}, linux/amd64)" \
-              "neohub-cli-${TAG}-linux-x86_64#NeoHub CLI standalone binary (${TAG}, linux/amd64)" \
+              "neohub-server-${TAG}-linux-x86_64.tar.gz#NeoHub Server (${TAG}, linux/amd64)" \
+              "neohub-${TAG}-linux-x86_64.tar.gz#NeoHub CLI & stdio MCP archive (${TAG}, linux/amd64)" \
+              "neohub-${TAG}-linux-x86_64#NeoHub CLI standalone binary (${TAG}, linux/amd64)" \
               "SHA256SUMS#SHA-256 Checksums"
           fi
           gh release view "$TAG" --json tagName,url,assets \

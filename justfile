@@ -81,24 +81,24 @@ ci-local:
 build:
     cargo build --workspace
 
-# 构建 Release 单二进制
+# 构建 Release 服务端二进制
 build-release:
-    cargo build --release --bin neohub
+    cargo build --release --bin neohub-server
 
 # 构建 Dioxus 0.7 Fullstack 生产包（SSR + WASM）
 build-fullstack:
     dx build --release --platform web
 
-# 构建轻量远程客户端与 stdio MCP 工具（neohub-cli）
+# 构建远程管理 CLI 与 stdio MCP 工具（neohub，包名 neohub-cli）
 build-cli:
     cargo build --release -p neohub-cli
 
-# 同时构建服务端 Fullstack 包与 neohub-cli
+# 同时构建服务端 Fullstack 包与远程 CLI
 build-all: build-fullstack build-cli
 
 # 单机极简模式运行（SQLite WAL + 本地 CAS 目录）
 run-standalone config="config/standalone.toml":
-    cargo run --bin neohub -- serve --config {{config}}
+    cargo run --bin neohub-server -- serve --config {{config}}
 
 # ── Docker 镜像构建与离线打包 ──
 

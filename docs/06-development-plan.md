@@ -16,7 +16,7 @@ flowchart LR
 
 | 里程碑 | 阶段目标 | 核心可运行产出 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub --version` 与 `/healthz` 可启动 | `[x]` 已完成 |
+| **M0 · 工程基线** | 6-Crate Workspace 骨架、配置解析、双数据库测试夹具与 GitHub Actions CI | `cargo check/test/clippy` 全绿；`neohub-server --version` 与 `/healthz` 可启动 | `[x]` 已完成 |
 | **M1 · 拉取代理 MVP** | `PostgreSQL + SQLite` 双擎仓储、`OpenDAL` CAS 存储、HF 元数据与 `Range 206` 下载代理（含 Xet 重定向适配） | 单二进制配置 `HF_ENDPOINT` 后，支持 `hf download`、`vLLM`、`SGLang` 穿透拉取与二次内网命中 | `[x]` 已完成 |
 | **M2 · 流式穿透与全栈 UI** | Singleflight + 16 MiB 分块位图边拉边发、纯 Rust `safetensors`/`GGUF` 解析、高低水位线 LRU GC、`Dioxus 0.7` 管理界面 | 32+ 节点并发冷启动仅 1 条回源流实时分发；Web 控制台可视化查看命中率、模型卡片、张量显存估算与手动预热 | `[x]` 已完成 |
 | **M3 · 私有仓库与治理** | Git LFS Batch API + Commit NDJSON 上传、Project/RBAC/Scoped Token 鉴权、审计日志、Prometheus `/metrics` | 支持 `hf upload` 推送百 GB 私有微调权重、跨仓 CAS 秒传去重、多租户权限隔离与 Prometheus 监控采集 | `[x]` 已完成 |
@@ -40,7 +40,7 @@ flowchart LR
 
 #### 2. M0 验收门禁（DoD）
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` 零警告通过；
-- [x] `neohub serve` 可分别用最小 SQLite 参数与配置文件启动，`GET /healthz` 返回版本、数据库方言与存储后端就绪状态。
+- [x] `neohub-server serve` 可分别用最小 SQLite 参数与配置文件启动，`GET /healthz` 返回版本、数据库方言与存储后端就绪状态。
 
 ---
 
@@ -142,7 +142,7 @@ flowchart LR
 - [x] **`crates/sync/src/replication.rs`（跨机房 Push / Pull 增量复制）**：
   - 实现 `replicate_pull` 与 `replicate_push` 任务执行器：两个异地机房 `NeoHub` 实例先比对目标 Revision 的 `sha256` 清单差集，仅对缺失分片按 16 MiB 分块并发断点续传同步。
 - [x] **`crates/sync/src/bundle.rs`（涉密/物理隔离网离线归档 CLI）**：
-  - 实现 `neohub bundle export --repo <ns/repo> --rev <rev> -o model.nhbundle` 与 `neohub bundle import model.nhbundle`，内置 `manifest.json` 完整性清单校验，支持无外网机房摆渡盘导入。
+  - 实现 `neohub-server bundle export --repo <ns/repo> --rev <rev> -o model.nhbundle` 与 `neohub-server bundle import model.nhbundle`，内置 `manifest.json` 完整性清单校验，支持无外网机房摆渡盘导入。
 - [x] **`crates/app/src/admin_api.rs`（`NeoStor` 平台集成 REST API）**：
   - 完整交付 `/api/v1/admin/sync-jobs`、`/api/v1/admin/repos/{ns}/{repo}/status`（含 `model_meta` 显存估算输出）、`/api/v1/admin/tokens`（短期实例级受限 Token 签发与吊销）、`/api/v1/admin/gc/run`。
 - [x] **容器化与生产部署交付件**：
