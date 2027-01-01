@@ -6,7 +6,7 @@ use dashmap::DashMap;
 use futures::stream::{self, BoxStream};
 use neohub_db::Database;
 use neohub_types::{BlobState, NeoHubError, Result};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -243,8 +243,7 @@ async fn read_slice(path: &PathBuf, offset: u64, len: usize) -> io::Result<Bytes
     let mut file = tokio::fs::File::open(path).await?;
     file.seek(io::SeekFrom::Start(offset)).await?;
     let mut buf = vec![0u8; len];
-    let n = file.read(&mut buf).await?;
-    buf.truncate(n);
+    file.read_exact(&mut buf).await?;
     Ok(Bytes::from(buf))
 }
 
@@ -430,6 +429,7 @@ impl InflightRegistry {
 struct ChunkQueueState {
     bitmap: Vec<bool>,
     remaining: VecDeque<usize>,
+    in_flight: HashSet<usize>,
 }
 
 /// Worker loop that claims chunk indices from the shared queue and downloads + persists them.
@@ -449,19 +449,32 @@ async fn fetch_chunk_worker<F: ChunkFetcher>(
             {
                 let mut pq = tx.priority_queue.lock().await;
                 while let Some(prio) = pq.pop_front() {
-                    if prio < tx.total_chunks && !st.bitmap[prio] {
+                    if prio < tx.total_chunks && !st.bitmap[prio] && !st.in_flight.contains(&prio) {
                         chosen = Some(prio);
                         break;
                     }
                 }
             }
-            match chosen {
+            let idx = match chosen {
                 Some(c) => {
                     st.remaining.retain(|&x| x != c);
                     Some(c)
                 }
-                None => st.remaining.pop_front(),
+                None => {
+                    let mut found = None;
+                    while let Some(c) = st.remaining.pop_front() {
+                        if !st.bitmap[c] && !st.in_flight.contains(&c) {
+                            found = Some(c);
+                            break;
+                        }
+                    }
+                    found
+                }
+            };
+            if let Some(c) = idx {
+                st.in_flight.insert(c);
             }
+            idx
         };
         let Some(next_idx) = next_idx else {
             return Ok(());
@@ -478,6 +491,7 @@ async fn fetch_chunk_worker<F: ChunkFetcher>(
                 data.len()
             )));
         }
+        debug!(key = %tx.key, chunk = next_idx, bytes = expected_len, "worker fetched chunk");
 
         // Positional write (pwrite equivalent via seek on dedicated handle)
         let b3 = blake3::hash(&data).to_hex().to_string();
@@ -498,7 +512,7 @@ async fn fetch_chunk_worker<F: ChunkFetcher>(
         .map_err(|e| NeoHubError::Internal(e.to_string()))??;
 
         if is_valid_sha {
-            let _ = db
+            match db
                 .blobs()
                 .upsert_chunk(
                     &tx.key,
@@ -507,11 +521,18 @@ async fn fetch_chunk_worker<F: ChunkFetcher>(
                     expected_len as i32,
                     Some(&b3),
                 )
-                .await;
+                .await
+            {
+                Ok(()) => debug!(key = %tx.key, chunk = next_idx, "worker persisted chunk row"),
+                Err(e) => {
+                    warn!(key = %tx.key, chunk = next_idx, error = %e, "worker failed to persist chunk row")
+                }
+            }
         }
 
         {
             let mut st = queue.lock().await;
+            st.in_flight.remove(&next_idx);
             st.bitmap[next_idx] = true;
             let _ = tx.bitmap_tx.send(Arc::new(st.bitmap.clone()));
         }
@@ -561,7 +582,11 @@ async fn run_leader<F: ChunkFetcher>(
 
         if !remaining.is_empty() {
             let worker_count = tx.chunk_concurrency.max(1).min(remaining.len());
-            let queue = Mutex::new(ChunkQueueState { bitmap, remaining });
+            let queue = Mutex::new(ChunkQueueState {
+                bitmap,
+                remaining,
+                in_flight: HashSet::new(),
+            });
             let workers: Vec<_> = (0..worker_count)
                 .map(|_| fetch_chunk_worker(tx, db, fetcher, &queue, is_valid_sha))
                 .collect();

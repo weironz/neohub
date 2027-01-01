@@ -200,6 +200,102 @@ async fn singleflight_downloads_chunks_with_configured_concurrency() {
 }
 
 #[tokio::test]
+async fn singleflight_priority_requests_do_not_duplicate_chunk_fetches() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::connect_and_migrate(
+        &format!("sqlite://{}?mode=rwc", tmp.path().join("meta.db").display()),
+        1,
+        8,
+    )
+    .await
+    .unwrap();
+    let cas = CasStore::from_config(&StorageConfig {
+        fs_root: tmp.path().join("cas").display().to_string(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let chunk_size = 16 * 1024u64;
+    let payload: Vec<u8> = (0..(chunk_size * 4))
+        .map(|i| ((i * 13 + 5) % 256) as u8)
+        .collect();
+    let sha = hex::encode(Sha256::digest(&payload));
+    let p_arc = Arc::new(payload.clone());
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::<usize>::new()));
+
+    let fetcher = {
+        let p_arc = p_arc.clone();
+        let calls = calls.clone();
+        Arc::new(move |start: u64, end: u64| -> BoxChunkFuture {
+            let p_arc = p_arc.clone();
+            let calls = calls.clone();
+            Box::pin(async move {
+                calls.lock().await.push((start / chunk_size) as usize);
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Ok(Bytes::copy_from_slice(
+                    &p_arc[start as usize..=end as usize],
+                ))
+            })
+        })
+    };
+
+    let registry = InflightRegistry::new(chunk_size, "prio-node".into()).with_chunk_concurrency(4);
+    let (tx, _) = registry
+        .get_or_spawn(
+            sha.clone(),
+            Some(sha.clone()),
+            payload.len() as u64,
+            None,
+            cas.clone(),
+            db.clone(),
+            fetcher,
+        )
+        .await
+        .unwrap();
+
+    // Mimic a prewarm range subscriber continuously requesting priority for chunk 0.
+    let tx_stream = tx.clone();
+    let cas_stream = cas.clone();
+    let reader = tokio::spawn(async move {
+        let mut s = tx_stream.subscribe_range_stream(cas_stream, None);
+        let mut got = Vec::new();
+        while let Some(item) = s.next().await {
+            got.extend_from_slice(&item.unwrap());
+        }
+        got
+    });
+    let tx_prio = tx.clone();
+    let spam = tokio::spawn(async move {
+        for _ in 0..200 {
+            // Mimic a range subscriber prioritising the first not-yet-ready chunk.
+            if let Some(idx) = tx_prio.current_bitmap().iter().position(|&ready| !ready) {
+                tx_prio.request_priority_chunk(idx);
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+
+    let final_sha = tx.wait_terminal().await.unwrap();
+    assert_eq!(final_sha, sha);
+    assert_eq!(reader.await.unwrap(), payload);
+    spam.abort();
+
+    let calls = calls.lock().await.clone();
+    assert_eq!(
+        calls.len(),
+        4,
+        "priority spam caused duplicate upstream chunk fetches: {calls:?}"
+    );
+    let mut unique = calls.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique, vec![0, 1, 2, 3]);
+}
+
+#[tokio::test]
 async fn singleflight_resumes_from_50_percent_persisted_chunks() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
