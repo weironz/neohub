@@ -52,6 +52,7 @@ pub struct InflightTransfer {
     pub total_size: u64,
     pub chunk_size: u64,
     pub total_chunks: usize,
+    pub chunk_concurrency: usize,
     pub staging_path: PathBuf,
     bitmap_tx: watch::Sender<Arc<Vec<bool>>>,
     bitmap_rx: watch::Receiver<Arc<Vec<bool>>>,
@@ -252,6 +253,7 @@ pub struct InflightRegistry {
     transfers: Arc<DashMap<String, Arc<InflightTransfer>>>,
     chunk_size: u64,
     instance_id: String,
+    chunk_concurrency: usize,
 }
 
 impl InflightRegistry {
@@ -260,7 +262,15 @@ impl InflightRegistry {
             transfers: Arc::new(DashMap::new()),
             chunk_size: chunk_size.max(1024),
             instance_id,
+            chunk_concurrency: 1,
         }
+    }
+
+    /// Configure how many chunks a single transfer leader may download in parallel.
+    /// A value below 1 is clamped to 1 (sequential, the historical behaviour).
+    pub fn with_chunk_concurrency(mut self, concurrency: usize) -> Self {
+        self.chunk_concurrency = concurrency.max(1);
+        self
     }
 
     pub fn chunk_size(&self) -> u64 {
@@ -342,6 +352,7 @@ impl InflightRegistry {
             total_size,
             chunk_size,
             total_chunks,
+            chunk_concurrency: self.chunk_concurrency,
             staging_path: staging_path.clone(),
             bitmap_tx,
             bitmap_rx,
@@ -416,12 +427,104 @@ impl InflightRegistry {
     }
 }
 
+struct ChunkQueueState {
+    bitmap: Vec<bool>,
+    remaining: VecDeque<usize>,
+}
+
+/// Worker loop that claims chunk indices from the shared queue and downloads + persists them.
+/// Multiple workers may run concurrently (bounded by `InflightTransfer::chunk_concurrency`),
+/// each writing to a distinct offset of the staging file and recording its chunk row.
+async fn fetch_chunk_worker<F: ChunkFetcher>(
+    tx: &InflightTransfer,
+    db: &Database,
+    fetcher: &F,
+    queue: &Mutex<ChunkQueueState>,
+    is_valid_sha: bool,
+) -> Result<()> {
+    loop {
+        let next_idx = {
+            let mut st = queue.lock().await;
+            let mut chosen: Option<usize> = None;
+            {
+                let mut pq = tx.priority_queue.lock().await;
+                while let Some(prio) = pq.pop_front() {
+                    if prio < tx.total_chunks && !st.bitmap[prio] {
+                        chosen = Some(prio);
+                        break;
+                    }
+                }
+            }
+            match chosen {
+                Some(c) => {
+                    st.remaining.retain(|&x| x != c);
+                    Some(c)
+                }
+                None => st.remaining.pop_front(),
+            }
+        };
+        let Some(next_idx) = next_idx else {
+            return Ok(());
+        };
+
+        let start = next_idx as u64 * tx.chunk_size;
+        let end = (start + tx.chunk_size - 1).min(tx.total_size - 1);
+        let expected_len = (end - start + 1) as usize;
+
+        let data = fetcher.fetch_chunk(start, end).await?;
+        if data.len() != expected_len {
+            return Err(NeoHubError::Upstream(format!(
+                "chunk {next_idx} length mismatch: expected {expected_len}, got {}",
+                data.len()
+            )));
+        }
+
+        // Positional write (pwrite equivalent via seek on dedicated handle)
+        let b3 = blake3::hash(&data).to_hex().to_string();
+        let path_for_write = tx.staging_path.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path_for_write)
+                .map_err(|e| NeoHubError::Storage(format!("open pwrite failed: {e}")))?;
+            f.seek(SeekFrom::Start(start))
+                .map_err(|e| NeoHubError::Storage(format!("seek pwrite failed: {e}")))?;
+            f.write_all(&data)
+                .map_err(|e| NeoHubError::Storage(format!("pwrite chunk failed: {e}")))?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| NeoHubError::Internal(e.to_string()))??;
+
+        if is_valid_sha {
+            let _ = db
+                .blobs()
+                .upsert_chunk(
+                    &tx.key,
+                    next_idx as i32,
+                    start as i64,
+                    expected_len as i32,
+                    Some(&b3),
+                )
+                .await;
+        }
+
+        {
+            let mut st = queue.lock().await;
+            st.bitmap[next_idx] = true;
+            let _ = tx.bitmap_tx.send(Arc::new(st.bitmap.clone()));
+        }
+        debug!(key = %tx.key, chunk = next_idx, total = tx.total_chunks, "chunk persisted");
+    }
+}
+
 async fn run_leader<F: ChunkFetcher>(
     tx: &Arc<InflightTransfer>,
     cas: &CasStore,
     db: &Database,
     fetcher: &F,
-    mut bitmap: Vec<bool>,
+    bitmap: Vec<bool>,
     is_valid_sha: bool,
     content_type: Option<&str>,
 ) -> Result<String> {
@@ -440,7 +543,7 @@ async fn run_leader<F: ChunkFetcher>(
     drop(file);
 
     if tx.total_size > 0 {
-        let mut remaining: VecDeque<usize> = bitmap
+        let remaining: VecDeque<usize> = bitmap
             .iter()
             .enumerate()
             .filter_map(|(i, done)| (!done).then_some(i))
@@ -456,71 +559,13 @@ async fn run_leader<F: ChunkFetcher>(
             );
         }
 
-        while !remaining.is_empty() {
-            // Drain any priority chunk requests from out-of-order Range followers
-            let next_idx = {
-                let mut pq = tx.priority_queue.lock().await;
-                let mut chosen = None;
-                while let Some(prio) = pq.pop_front() {
-                    if prio < tx.total_chunks && !bitmap[prio] {
-                        chosen = Some(prio);
-                        break;
-                    }
-                }
-                if let Some(c) = chosen {
-                    remaining.retain(|&x| x != c);
-                    c
-                } else {
-                    remaining.pop_front().unwrap()
-                }
-            };
-
-            let start = next_idx as u64 * tx.chunk_size;
-            let end = (start + tx.chunk_size - 1).min(tx.total_size - 1);
-            let expected_len = (end - start + 1) as usize;
-
-            let data = fetcher.fetch_chunk(start, end).await?;
-            if data.len() != expected_len {
-                return Err(NeoHubError::Upstream(format!(
-                    "chunk {next_idx} length mismatch: expected {expected_len}, got {}",
-                    data.len()
-                )));
-            }
-
-            // Positional write (pwrite equivalent via seek on dedicated handle)
-            let b3 = blake3::hash(&data).to_hex().to_string();
-            let path_for_write = tx.staging_path.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                use std::io::{Seek, SeekFrom, Write};
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path_for_write)
-                    .map_err(|e| NeoHubError::Storage(format!("open pwrite failed: {e}")))?;
-                f.seek(SeekFrom::Start(start))
-                    .map_err(|e| NeoHubError::Storage(format!("seek pwrite failed: {e}")))?;
-                f.write_all(&data)
-                    .map_err(|e| NeoHubError::Storage(format!("pwrite chunk failed: {e}")))?;
-                Ok(())
-            })
-            .await
-            .map_err(|e| NeoHubError::Internal(e.to_string()))??;
-
-            if is_valid_sha {
-                let _ = db
-                    .blobs()
-                    .upsert_chunk(
-                        &tx.key,
-                        next_idx as i32,
-                        start as i64,
-                        expected_len as i32,
-                        Some(&b3),
-                    )
-                    .await;
-            }
-
-            bitmap[next_idx] = true;
-            let _ = tx.bitmap_tx.send(Arc::new(bitmap.clone()));
-            debug!(key = %tx.key, chunk = next_idx, total = tx.total_chunks, "chunk persisted");
+        if !remaining.is_empty() {
+            let worker_count = tx.chunk_concurrency.max(1).min(remaining.len());
+            let queue = Mutex::new(ChunkQueueState { bitmap, remaining });
+            let workers: Vec<_> = (0..worker_count)
+                .map(|_| fetch_chunk_worker(tx, db, fetcher, &queue, is_valid_sha))
+                .collect();
+            futures::future::try_join_all(workers).await?;
         }
     }
 

@@ -37,7 +37,8 @@ impl HfAppState {
         let inflight = InflightRegistry::new(
             config.storage.chunk_size_bytes,
             config.server.site_id.clone(),
-        );
+        )
+        .with_chunk_concurrency(config.storage.upstream_chunk_concurrency);
         Self {
             config,
             db,

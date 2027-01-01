@@ -117,6 +117,89 @@ async fn singleflight_32_clients_stream_through_one_fetch() {
 }
 
 #[tokio::test]
+async fn singleflight_downloads_chunks_with_configured_concurrency() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::connect_and_migrate(
+        &format!("sqlite://{}?mode=rwc", tmp.path().join("meta.db").display()),
+        1,
+        8,
+    )
+    .await
+    .unwrap();
+    let cas = CasStore::from_config(&StorageConfig {
+        fs_root: tmp.path().join("cas").display().to_string(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let chunk_size = 16 * 1024u64;
+    let payload: Vec<u8> = (0..(chunk_size * 8))
+        .map(|i| ((i * 17 + 3) % 256) as u8)
+        .collect();
+    let sha = hex::encode(Sha256::digest(&payload));
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let fetch_calls = Arc::new(AtomicUsize::new(0));
+    let p_arc = Arc::new(payload.clone());
+
+    let fetcher = {
+        let active = active.clone();
+        let max_active = max_active.clone();
+        let fetch_calls = fetch_calls.clone();
+        let p_arc = p_arc.clone();
+        Arc::new(move |start: u64, end: u64| -> BoxChunkFuture {
+            let active = active.clone();
+            let max_active = max_active.clone();
+            let fetch_calls = fetch_calls.clone();
+            let p_arc = p_arc.clone();
+            Box::pin(async move {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(Bytes::copy_from_slice(
+                    &p_arc[start as usize..=end as usize],
+                ))
+            })
+        })
+    };
+
+    let registry =
+        InflightRegistry::new(chunk_size, "parallel-node".into()).with_chunk_concurrency(4);
+    let (tx, _) = registry
+        .get_or_spawn(
+            sha.clone(),
+            Some(sha.clone()),
+            payload.len() as u64,
+            None,
+            cas.clone(),
+            db.clone(),
+            fetcher,
+        )
+        .await
+        .unwrap();
+    let final_sha = tx.wait_terminal().await.unwrap();
+    assert_eq!(final_sha, sha);
+
+    let observed_max = max_active.load(Ordering::SeqCst);
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 8);
+    assert!(
+        observed_max >= 2,
+        "expected parallel chunk downloads, observed max in-flight = {observed_max}"
+    );
+    assert!(
+        observed_max <= 4,
+        "concurrency exceeded configured limit 4: {observed_max}"
+    );
+    assert!(cas.exists(&sha).await.unwrap());
+}
+
+#[tokio::test]
 async fn singleflight_resumes_from_50_percent_persisted_chunks() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

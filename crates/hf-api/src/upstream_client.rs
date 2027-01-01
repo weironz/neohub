@@ -51,6 +51,12 @@ impl UpstreamClient {
             // 1. Capture X-Repo-Commit / X-Linked-Etag / X-Linked-Size on Hop 1
             // 2. Strip Authorization on ANY cross-origin hop (Xet CAS-Bridge / CloudFront / S3)
             .redirect(reqwest::redirect::Policy::none())
+            // Force HTTP/1.1 with a multi-connection pool: HTTP/2 multiplexes all
+            // concurrent chunk GETs over one TCP connection to the CDN, which caps
+            // aggregate range throughput to ~20 MB/s even with 8 parallel chunk
+            // workers. HTTP/1.1 opens independent connections and reaches ~80 MB/s.
+            .http1_only()
+            .pool_max_idle_per_host(32)
             .connect_timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90))
             .user_agent(concat!("neohub/", env!("CARGO_PKG_VERSION")))

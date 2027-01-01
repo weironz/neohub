@@ -116,6 +116,16 @@ impl ChunkFetcher for FailoverChunkFetcher {
                             last_err = Some(err);
                             continue;
                         };
+                        if resp.meta.status != StatusCode::PARTIAL_CONTENT {
+                            warn!(
+                                upstream = %up.name,
+                                status = %resp.meta.status,
+                                content_length = ?resp.meta.content_length,
+                                expected_len,
+                                final_url = %resp.meta.final_url,
+                                "range chunk request did not return 206 Partial Content"
+                            );
+                        }
                         let mut buf = BytesMut::with_capacity(expected_len);
                         let mut read_err = None;
                         while let Some(item) = stream.next().await {
