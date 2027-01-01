@@ -1,0 +1,5 @@
+# Force LF for files embedded into the binary (migration checksums) and sources
+*.sql text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.sh text eol=lf
