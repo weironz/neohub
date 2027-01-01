@@ -19,3 +19,6 @@ data/
 .DS_Store
 .vscode/
 .idea/
+
+# WorkBuddy local agent workspace (never publish)
+.workbuddy/
