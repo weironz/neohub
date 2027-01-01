@@ -10,6 +10,8 @@ use tracing::debug;
 use url::Url;
 
 const MAX_REDIRECTS: usize = 10;
+/// Safety cap for `Link: rel="next"` tree pagination (100 pages x 50 entries = 5000 entries).
+const MAX_TREE_PAGES: usize = 100;
 
 /// Captured upstream metadata from hop-1 (e.g. huggingface.co before 302 to cas-bridge.xethub.hf.co).
 #[derive(Debug, Clone, Default)]
@@ -121,6 +123,17 @@ impl UpstreamClient {
     }
 
     pub async fn fetch_json(&self, url: &str, auth_token: Option<&str>) -> Result<Value> {
+        Ok(self.fetch_json_page(url, auth_token).await?.0)
+    }
+
+    /// Fetch a JSON document and also return the `Link: <...>; rel="next"` URL, if the
+    /// upstream paginates the response (Hugging Face `/tree` with `expand=true` is capped
+    /// at 50 entries per page and advertises the next cursor through this header).
+    async fn fetch_json_page(
+        &self,
+        url: &str,
+        auth_token: Option<&str>,
+    ) -> Result<(Value, Option<String>)> {
         let mut req = self.http.get(url);
         if let Some(tok) = auth_token {
             if !tok.is_empty() {
@@ -142,10 +155,12 @@ impl UpstreamClient {
                 "upstream returned HTTP {status} for {url}"
             )));
         }
-        resp.0
-            .json::<Value>()
-            .await
-            .map_err(|e| NeoHubError::Upstream(format!("invalid upstream JSON from {url}: {e}")))
+        let next = parse_next_link(resp.0.headers());
+        let value =
+            resp.0.json::<Value>().await.map_err(|e| {
+                NeoHubError::Upstream(format!("invalid upstream JSON from {url}: {e}"))
+            })?;
+        Ok((value, next))
     }
 
     pub async fn fetch_repo_info(
@@ -177,9 +192,44 @@ impl UpstreamClient {
         } else {
             format!("/tree/{revision}")
         };
-        let url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
-        self.fetch_json(&url, upstream.auth_token_enc.as_deref())
-            .await
+        let first_url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
+        let auth_token = upstream.auth_token_enc.as_deref();
+
+        // Follow `Link: rel="next"` pagination. Hugging Face caps expanded recursive tree
+        // responses at 50 entries per page, so reading only the first page silently drops
+        // files from prewarm / snapshot indexing on any repo with more than 50 entries.
+        let mut merged: Vec<Value> = Vec::new();
+        let mut next_url = Some(first_url.clone());
+        let mut pages = 0usize;
+        while let Some(url) = next_url.take() {
+            let (value, next) = self.fetch_json_page(&url, auth_token).await?;
+            match value {
+                Value::Array(items) => merged.extend(items),
+                other => {
+                    if merged.is_empty() {
+                        return Ok(other);
+                    }
+                    debug!(%url, "upstream tree page returned non-array payload; stopping pagination");
+                    break;
+                }
+            }
+            pages += 1;
+            next_url = match next {
+                Some(candidate) if same_origin(&first_url, &candidate) => Some(candidate),
+                Some(candidate) => {
+                    debug!(%candidate, "ignoring cross-origin tree pagination link");
+                    None
+                }
+                None => None,
+            };
+            if pages >= MAX_TREE_PAGES {
+                if next_url.is_some() {
+                    debug!(url = %first_url, "tree pagination page cap reached");
+                }
+                break;
+            }
+        }
+        Ok(Value::Array(merged))
     }
 
     /// Resolve a file via `HEAD` or `GET`, manually handling cross-origin redirects (Xet / CAS-Bridge / S3)
@@ -398,4 +448,105 @@ pub fn normalize_commit_oid(candidate: Option<&str>, fallback_seed: &str) -> Str
     use sha2::{Digest, Sha256};
     let hash = hex::encode(Sha256::digest(fallback_seed.as_bytes()));
     hash[..40].to_string()
+}
+
+/// Extract the `rel="next"` URL from an RFC 8288 `Link` response header, if present.
+fn parse_next_link(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(reqwest::header::LINK)?.to_str().ok()?;
+    for part in raw.split(',') {
+        let mut segments = part.split(';');
+        let Some(target) = segments.next() else {
+            continue;
+        };
+        let target = target.trim();
+        let Some(url) = target.strip_prefix('<').and_then(|s| s.strip_suffix('>')) else {
+            continue;
+        };
+        let is_next = segments.any(|param| {
+            let param = param.trim();
+            param.eq_ignore_ascii_case("rel=next") || param.eq_ignore_ascii_case("rel=\"next\"")
+        });
+        if is_next && !url.is_empty() {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// Only follow pagination links that stay on the same origin as the initial request so we
+/// never leak the upstream Authorization header to a foreign host.
+fn same_origin(base: &str, candidate: &str) -> bool {
+    let (Ok(base), Ok(candidate)) = (Url::parse(base), Url::parse(candidate)) else {
+        return false;
+    };
+    base.scheme().eq_ignore_ascii_case(candidate.scheme())
+        && base.host_str() == candidate.host_str()
+        && base.port_or_known_default() == candidate.port_or_known_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rel_next_link_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::LINK,
+            HeaderValue::from_static(
+                "<https://huggingface.co/api/models/a/b/tree/main?expand=true&recursive=true&limit=50&cursor=abc%3D%3D>; rel=\"next\"",
+            ),
+        );
+        assert_eq!(
+            parse_next_link(&headers).as_deref(),
+            Some("https://huggingface.co/api/models/a/b/tree/main?expand=true&recursive=true&limit=50&cursor=abc%3D%3D")
+        );
+    }
+
+    #[test]
+    fn ignores_link_headers_without_next_relation() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::LINK,
+            HeaderValue::from_static(
+                "<https://huggingface.co/api/models/a/b/tree/main?cursor=x>; rel=\"prev\"",
+            ),
+        );
+        assert!(parse_next_link(&headers).is_none());
+        let empty = HeaderMap::new();
+        assert!(parse_next_link(&empty).is_none());
+    }
+
+    #[test]
+    fn handles_unquoted_rel_and_multiple_links() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::LINK,
+            HeaderValue::from_static(
+                "<https://example.test/api/tree?cursor=p>; rel=prev, <https://example.test/api/tree?cursor=n>; rel=next",
+            ),
+        );
+        assert_eq!(
+            parse_next_link(&headers).as_deref(),
+            Some("https://example.test/api/tree?cursor=n")
+        );
+    }
+
+    #[test]
+    fn same_origin_rejects_cross_host_and_scheme() {
+        let base = "https://huggingface.co/api/models/a/b/tree/main?recursive=true&expand=true";
+        assert!(same_origin(
+            base,
+            "https://huggingface.co/api/models/a/b/tree/main?cursor=abc"
+        ));
+        assert!(!same_origin(
+            base,
+            "https://evil.example/api/models/a/b/tree/main?cursor=abc"
+        ));
+        assert!(!same_origin(
+            base,
+            "http://huggingface.co/api/models/a/b/tree/main"
+        ));
+        assert!(!same_origin(base, "not a url"));
+    }
 }
