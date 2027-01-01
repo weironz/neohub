@@ -14,7 +14,7 @@
 ```bash
 # 准备环境变量（首次建议设置强密码与管理员 Token）
 cat > .env <<'EOF'
-NEOHUB_VERSION=v0.0.3
+NEOHUB_VERSION=v0.0.4
 NEOHUB_SITE_ID=dc-east
 NEOHUB_ADMIN_USERNAME=admin
 NEOHUB_ADMIN_PASSWORD=ChangeMe_StrongPass123
@@ -42,7 +42,7 @@ neohub-server serve \
 
 ```bash
 curl -fsS https://neohub.example.com/healthz
-# {"status":"ok","version":"0.0.3","site_id":"dc-east","db_dialect":"sqlite","storage_backend":"fs"}
+# {"status":"ok","version":"0.0.4","site_id":"dc-east","db_dialect":"sqlite","storage_backend":"fs"}
 ```
 
 ### 1.2 登录控制台、修改密码与外观设置

@@ -55,7 +55,7 @@ services:
     restart: "no"
 
   neohub:
-    image: ${NEOHUB_IMAGE:-willdockerhub/neohub:v0.0.3}
+    image: ${NEOHUB_IMAGE:-willdockerhub/neohub:v0.0.4}
     restart: unless-stopped
     depends_on:
       postgres:
