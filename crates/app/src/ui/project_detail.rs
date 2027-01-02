@@ -7,6 +7,7 @@
 
 use super::i18n::{t, use_lang, Lang};
 use super::Route;
+use super::ApiClientExt;
 use dioxus::prelude::*;
 use neohub_types::format_bytes;
 use serde::Deserialize;
@@ -320,13 +321,13 @@ pub fn ProjectDetailPage(name: String) -> Element {
             }
             let enc = encode_segment(&pname);
             let client = dioxus_fullstack::reqwest::Client::new();
-            let d = rest_json::<ProjectDetailUi>(client.get(format!(
+            let d = rest_json::<ProjectDetailUi>(client.api_get(format!(
                 "/api/v1/admin/projects/{enc}"
             )))
             .await;
             detail.set(Some(d));
             let client = dioxus_fullstack::reqwest::Client::new();
-            let m = rest_json::<Vec<ProjectMemberItem>>(client.get(format!(
+            let m = rest_json::<Vec<ProjectMemberItem>>(client.api_get(format!(
                 "/api/v1/admin/projects/{enc}/members"
             )))
             .await;
@@ -763,7 +764,7 @@ pub fn ProjectDetailPage(name: String) -> Element {
                                             let client = dioxus_fullstack::reqwest::Client::new();
                                             let res: Result<ProjectSummaryUi, String> = rest_json(
                                                 client
-                                                    .put(format!("/api/v1/admin/projects/{enc}"))
+                                                    .api_put(format!("/api/v1/admin/projects/{enc}"))
                                                     .json(&serde_json::json!({ "visibility": vis })),
                                             )
                                             .await;
@@ -964,7 +965,7 @@ pub fn ProjectDetailPage(name: String) -> Element {
                                 let client = dioxus_fullstack::reqwest::Client::new();
                                 let res: Result<ProjectMemberItem, String> = rest_json(
                                     client
-                                        .post(format!("/api/v1/admin/projects/{enc}/members"))
+                                        .api_post(format!("/api/v1/admin/projects/{enc}/members"))
                                         .json(&serde_json::json!({
                                             "username": username,
                                             "role": role,
@@ -1078,7 +1079,7 @@ pub fn ProjectDetailPage(name: String) -> Element {
                                 let client = dioxus_fullstack::reqwest::Client::new();
                                 let res: Result<ProjectMemberItem, String> = rest_json(
                                     client
-                                        .put(format!(
+                                        .api_put(format!(
                                             "/api/v1/admin/projects/{enc}/members/{}",
                                             target.user_id
                                         ))
@@ -1188,7 +1189,7 @@ pub fn ProjectDetailPage(name: String) -> Element {
                             spawn(async move {
                                 let client = dioxus_fullstack::reqwest::Client::new();
                                 let res: Result<RemovedResp, String> = rest_json(
-                                    client.delete(format!(
+                                    client.api_delete(format!(
                                         "/api/v1/admin/projects/{enc}/members/{uid}"
                                     )),
                                 )
@@ -1301,7 +1302,7 @@ pub fn ProjectDetailPage(name: String) -> Element {
                                 let client = dioxus_fullstack::reqwest::Client::new();
                                 let res: Result<BatchRemoveResp, String> = rest_json(
                                     client
-                                        .post(format!(
+                                        .api_post(format!(
                                             "/api/v1/admin/projects/{enc}/members/batch-remove"
                                         ))
                                         .json(&serde_json::json!({ "user_ids": ids })),

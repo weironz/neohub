@@ -5,6 +5,7 @@
 //! `profile.rs` / `governance.rs::RobotAccountsSection`.
 
 use super::i18n::{t, use_lang};
+use super::ApiClientExt;
 use dioxus::prelude::*;
 
 /// Row returned by `GET /api/v1/admin/registries` (never contains the token).
@@ -127,7 +128,7 @@ pub fn UpstreamsPage() -> Element {
             }
             let client = dioxus_fullstack::reqwest::Client::new();
             let res: Result<Vec<RegistryItem>, String> =
-                registry_rest(client.get("/api/v1/admin/registries")).await;
+                registry_rest(client.api_get("/api/v1/admin/registries")).await;
             list.set(Some(res));
         });
     });
@@ -593,7 +594,7 @@ pub fn UpstreamsPage() -> Element {
                                     "insecure": insecure_v,
                                 });
                                 let res: Result<PingResult, String> = registry_rest(
-                                    client.post("/api/v1/admin/registries/ping").json(&body),
+                                    client.api_post("/api/v1/admin/registries/ping").json(&body),
                                 )
                                 .await;
                                 match res {
@@ -693,13 +694,13 @@ pub fn UpstreamsPage() -> Element {
                                 let res: Result<RegistryItem, String> = match &edit_id {
                                     Some(id) => {
                                         registry_rest(
-                                            client.put(format!("/api/v1/admin/registries/{id}")).json(&body),
+                                            client.api_put(format!("/api/v1/admin/registries/{id}")).json(&body),
                                         )
                                         .await
                                     }
                                     None => {
                                         registry_rest(
-                                            client.post("/api/v1/admin/registries").json(&body),
+                                            client.api_post("/api/v1/admin/registries").json(&body),
                                         )
                                         .await
                                     }
@@ -780,7 +781,7 @@ pub fn UpstreamsPage() -> Element {
                                 }
                                 let client = dioxus_fullstack::reqwest::Client::new();
                                 let res: Result<serde_json::Value, String> = registry_rest(
-                                    client.delete(format!("/api/v1/admin/registries/{id}")),
+                                    client.api_delete(format!("/api/v1/admin/registries/{id}")),
                                 )
                                 .await;
                                 busy.set(false);

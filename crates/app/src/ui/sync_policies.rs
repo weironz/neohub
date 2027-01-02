@@ -5,6 +5,7 @@
 //! - `GET /api/v1/admin/registries` (best-effort registry dropdowns)
 
 use super::i18n::{t, use_lang, Lang};
+use super::ApiClientExt;
 use dioxus::prelude::*;
 use serde::de::DeserializeOwned;
 
@@ -354,12 +355,12 @@ pub fn SyncPoliciesPage() -> Element {
             }
             let client = dioxus_fullstack::reqwest::Client::new();
             let fetched = rest_json::<Vec<SyncPolicyItem>>(
-                client.get("/api/v1/admin/sync-policies"),
+                client.api_get("/api/v1/admin/sync-policies"),
             )
             .await;
             policies.set(Some(fetched));
             if let Ok(mut regs) =
-                rest_json::<Vec<RegistryItem>>(client.get("/api/v1/admin/registries")).await
+                rest_json::<Vec<RegistryItem>>(client.api_get("/api/v1/admin/registries")).await
             {
                 regs.sort_by(|a, b| a.name.cmp(&b.name));
                 registries.set(regs);
@@ -387,7 +388,7 @@ pub fn SyncPoliciesPage() -> Element {
                         Some(id) => {
                             rest_json::<SyncPolicyItem>(
                                 client
-                                    .put(format!("/api/v1/admin/sync-policies/{id}"))
+                                    .api_put(format!("/api/v1/admin/sync-policies/{id}"))
                                     .json(&payload),
                             )
                             .await
@@ -395,7 +396,7 @@ pub fn SyncPoliciesPage() -> Element {
                         None => {
                             rest_json::<SyncPolicyItem>(
                                 client
-                                    .post("/api/v1/admin/sync-policies")
+                                    .api_post("/api/v1/admin/sync-policies")
                                     .json(&payload),
                             )
                             .await
@@ -626,7 +627,7 @@ pub fn SyncPoliciesPage() -> Element {
                                                                             }
                                                                             let client = dioxus_fullstack::reqwest::Client::new();
                                                                             match rest_json::<RunPolicyResponse>(
-                                                                                client.post(format!("/api/v1/admin/sync-policies/{id}/run")),
+                                                                                client.api_post(format!("/api/v1/admin/sync-policies/{id}/run")),
                                                                             )
                                                                             .await
                                                                             {
@@ -665,7 +666,7 @@ pub fn SyncPoliciesPage() -> Element {
                                                                             let body = serde_json::json!({ "is_disabled": toggle_next_disabled });
                                                                             match rest_json::<SyncPolicyItem>(
                                                                                 client
-                                                                                    .put(format!("/api/v1/admin/sync-policies/{id}/switch"))
+                                                                                    .api_put(format!("/api/v1/admin/sync-policies/{id}/switch"))
                                                                                     .json(&body),
                                                                             )
                                                                             .await
@@ -1117,7 +1118,7 @@ pub fn SyncPoliciesPage() -> Element {
                                         }
                                         let client = dioxus_fullstack::reqwest::Client::new();
                                         match rest_json::<serde_json::Value>(
-                                            client.delete(format!("/api/v1/admin/sync-policies/{id}")),
+                                            client.api_delete(format!("/api/v1/admin/sync-policies/{id}")),
                                         )
                                         .await
                                         {

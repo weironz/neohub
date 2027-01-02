@@ -1,5 +1,6 @@
 use super::i18n::{t, use_lang};
 use super::{timer_sleep, AuthState};
+use super::ApiClientExt;
 use crate::rpc::{
     create_my_token, my_recent_events, my_tokens, revoke_my_token, CreateMyTokenInput,
 };
@@ -129,7 +130,7 @@ pub fn ProfilePage() -> Element {
             }
             let client = dioxus_fullstack::reqwest::Client::new();
             let res: Result<Vec<SshKeyItem>, String> =
-                ssh_keys_rest(client.get("/api/v1/self/ssh-keys")).await;
+                ssh_keys_rest(client.api_get("/api/v1/self/ssh-keys")).await;
             ssh_keys.set(Some(res));
             ssh_confirm_delete.set(None);
         });
@@ -497,7 +498,7 @@ pub fn ProfilePage() -> Element {
                     });
                     spawn(async move {
                         let client = dioxus_fullstack::reqwest::Client::new();
-                        match ssh_keys_rest::<SshKeyItem>(client.post("/api/v1/self/ssh-keys").json(&body)).await {
+                        match ssh_keys_rest::<SshKeyItem>(client.api_post("/api/v1/self/ssh-keys").json(&body)).await {
                             Ok(_) => {
                                 ssh_is_err.set(false);
                                 ssh_msg.set(t(lang, "SSH 公钥已添加", "SSH key added").to_string());
@@ -603,7 +604,7 @@ pub fn ProfilePage() -> Element {
                                                                 spawn(async move {
                                                                     let client = dioxus_fullstack::reqwest::Client::new();
                                                                     match ssh_keys_rest::<serde_json::Value>(
-                                                                        client.delete(format!("/api/v1/self/ssh-keys/{id}"))
+                                                                        client.api_delete(format!("/api/v1/self/ssh-keys/{id}"))
                                                                     ).await {
                                                                         Ok(_) => {
                                                                             ssh_is_err.set(false);

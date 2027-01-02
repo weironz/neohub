@@ -95,3 +95,4 @@ tower = { workspace = true, features = ["util"] }
 # UI polling/debounce loops on the browser side (server builds use tokio).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-timers = { version = "0.4", features = ["futures"] }
+web-sys = { version = "0.3", features = ["Window", "Location"] }

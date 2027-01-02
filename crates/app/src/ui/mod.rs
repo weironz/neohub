@@ -76,6 +76,64 @@ const THEME_BOOT_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Absolute origin of the current browser tab (e.g. `http://host:18090`).
+///
+/// The wasm `reqwest` client parses every request URL with `url::Url`, which
+/// rejects relative paths with a bare `builder error` (and sends nothing).
+/// Browser-side REST calls therefore build absolute URLs via `api_url`.
+pub(crate) fn api_base() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            let loc = win.location();
+            if let Ok(origin) = loc.origin() {
+                if !origin.is_empty() && origin != "null" {
+                    return origin;
+                }
+            }
+            return format!(
+                "{}{}",
+                loc.protocol().unwrap_or_default(),
+                loc.host().unwrap_or_default()
+            );
+        }
+    }
+    String::new()
+}
+
+/// Prepend the tab origin to a same-origin API path. Native/server builds
+/// (where effects short-circuit) keep the path as-is.
+pub(crate) fn api_url(path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_string();
+    }
+    format!("{}{}", api_base(), path)
+}
+
+/// `reqwest::Client` extension returning a builder with the origin already
+/// attached, so call sites only pass the `/api/...` path.
+pub(crate) trait ApiClientExt {
+    fn api_get(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder;
+    fn api_post(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder;
+    fn api_put(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder;
+    fn api_delete(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder;
+}
+
+impl ApiClientExt for dioxus_fullstack::reqwest::Client {
+    fn api_get(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder {
+        self.get(api_url(path.as_ref()))
+    }
+    fn api_post(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder {
+        self.post(api_url(path.as_ref()))
+    }
+    fn api_put(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder {
+        self.put(api_url(path.as_ref()))
+    }
+    fn api_delete(&self, path: impl AsRef<str>) -> dioxus_fullstack::reqwest::RequestBuilder {
+        self.delete(api_url(path.as_ref()))
+    }
+}
+
 /// Cross-platform async sleep for UI polling / debounce loops.
 ///
 /// Native `server` builds use tokio's timer; web/wasm client builds (`web`

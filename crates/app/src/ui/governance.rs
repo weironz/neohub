@@ -1,6 +1,7 @@
 use super::i18n::{t, use_lang};
 use super::timer_sleep;
 use super::Route;
+use super::ApiClientExt;
 use crate::rpc::{
     create_project_rpc, create_token_rpc, fetch_audit_events, fetch_projects, fetch_tokens,
     revoke_token_rpc, CreateProjectInput, CreateTokenInput,
@@ -570,7 +571,7 @@ pub fn RobotAccountsSection() -> Element {
             }
             let client = dioxus_fullstack::reqwest::Client::new();
             let res: Result<Vec<RobotAccountSummary>, String> =
-                robots_rest(client.get("/api/v1/admin/robots")).await;
+                robots_rest(client.api_get("/api/v1/admin/robots")).await;
             robots.set(Some(res));
         });
     });
@@ -651,7 +652,7 @@ pub fn RobotAccountsSection() -> Element {
                                 "scopes": scopes,
                             });
                             let res: Result<CreateRobotAccountResponse, String> =
-                                robots_rest(client.post("/api/v1/admin/robots").json(&body)).await;
+                                robots_rest(client.api_post("/api/v1/admin/robots").json(&body)).await;
                             match res {
                                 Ok(resp) => {
                                     if let Some(tok) = resp.token {
@@ -762,7 +763,7 @@ pub fn RobotAccountsSection() -> Element {
                                                             });
                                                             let res: Result<neohub_types::IssueTokenResponse, String> =
                                                                 robots_rest(
-                                                                    client.post(format!("/api/v1/admin/robots/{id}/tokens")).json(&body),
+                                                                    client.api_post(format!("/api/v1/admin/robots/{id}/tokens")).json(&body),
                                                                 )
                                                                 .await;
                                                             match res {
@@ -794,7 +795,7 @@ pub fn RobotAccountsSection() -> Element {
                                                             let id = rid_del.clone();
                                                             spawn(async move {
                                                                 let client = dioxus_fullstack::reqwest::Client::new();
-                                                                match rest_no_content(client.delete(format!("/api/v1/admin/robots/{id}"))).await {
+                                                                match rest_no_content(client.api_delete(format!("/api/v1/admin/robots/{id}"))).await {
                                                                     Ok(true) => {
                                                                         status_is_err.set(false);
                                                                         status_msg.set(t(lang, "机器人已删除（其令牌已级联吊销）", "Robot deleted (its tokens were revoked).").to_string());
