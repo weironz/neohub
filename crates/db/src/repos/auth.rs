@@ -745,9 +745,67 @@ fn map_pg_token(row: &sqlx::postgres::PgRow) -> AccessTokenRecord {
     }
 }
 
+fn map_ssh_key_db_err(e: sqlx::Error) -> neohub_types::NeoHubError {
+    if let sqlx::Error::Database(dbe) = &e {
+        let code = dbe.code();
+        if code.as_deref() == Some("23505") || dbe.message().contains("UNIQUE constraint failed") {
+            return neohub_types::NeoHubError::Conflict(
+                "SSH public key fingerprint is already registered".into(),
+            );
+        }
+    }
+    db_err(e)
+}
+
+fn map_pg_ssh_key(row: &sqlx::postgres::PgRow) -> Result<SshKeyRecord> {
+    let created: DateTime<Utc> = row.get("created_at");
+    Ok(SshKeyRecord {
+        id: row.get("id"),
+        user_id: row.get("user_id"),
+        name: row.get("name"),
+        public_key: row.get("public_key"),
+        fingerprint: row.get("fingerprint"),
+        created_at: created.to_rfc3339(),
+    })
+}
+
+fn map_sqlite_ssh_key(row: &sqlx::sqlite::SqliteRow) -> Result<SshKeyRecord> {
+    let id_s: String = row.get("id");
+    let user_s: String = row.get("user_id");
+    let created_s: String = row.get("created_at");
+    Ok(SshKeyRecord {
+        id: parse_uuid(&id_s)?,
+        user_id: parse_uuid(&user_s)?,
+        name: row.get("name"),
+        public_key: row.get("public_key"),
+        fingerprint: row.get("fingerprint"),
+        created_at: created_s,
+    })
+}
+
+fn map_sqlite_token(row: &sqlx::sqlite::SqliteRow) -> Result<AccessTokenRecord> {
+    let id_s: String = row.get("id");
+    let user_s: Option<String> = row.get("user_id");
+    let scopes_s: String = row.get("scopes");
+    let expires_s: Option<String> = row.get("expires_at");
+    let last_s: Option<String> = row.get("last_used_at");
+    let created_s: String = row.get("created_at");
+    let scopes: TokenScopes = serde_json::from_str(&scopes_s).unwrap_or_default();
+    Ok(AccessTokenRecord {
+        id: parse_uuid(&id_s)?,
+        user_id: user_s.as_deref().map(parse_uuid).transpose()?,
+        name: row.get("name"),
+        token_prefix: row.get("token_prefix"),
+        token_sha256: row.get("token_sha256"),
+        scopes,
+        expires_at: parse_opt_ts(expires_s),
+        last_used_at: parse_opt_ts(last_s),
+        created_at: parse_ts(&created_s)?,
+    })
+}
+
 #[cfg(test)]
 mod ssh_key_tests {
-    use super::*;
     use crate::Database;
 
     #[tokio::test]
@@ -825,63 +883,4 @@ mod ssh_key_tests {
             .unwrap()
             .is_empty());
     }
-}
-
-fn map_ssh_key_db_err(e: sqlx::Error) -> neohub_types::NeoHubError {
-    if let sqlx::Error::Database(dbe) = &e {
-        let code = dbe.code();
-        if code.as_deref() == Some("23505") || dbe.message().contains("UNIQUE constraint failed") {
-            return neohub_types::NeoHubError::Conflict(
-                "SSH public key fingerprint is already registered".into(),
-            );
-        }
-    }
-    db_err(e)
-}
-
-fn map_pg_ssh_key(row: &sqlx::postgres::PgRow) -> Result<SshKeyRecord> {
-    let created: DateTime<Utc> = row.get("created_at");
-    Ok(SshKeyRecord {
-        id: row.get("id"),
-        user_id: row.get("user_id"),
-        name: row.get("name"),
-        public_key: row.get("public_key"),
-        fingerprint: row.get("fingerprint"),
-        created_at: created.to_rfc3339(),
-    })
-}
-
-fn map_sqlite_ssh_key(row: &sqlx::sqlite::SqliteRow) -> Result<SshKeyRecord> {
-    let id_s: String = row.get("id");
-    let user_s: String = row.get("user_id");
-    let created_s: String = row.get("created_at");
-    Ok(SshKeyRecord {
-        id: parse_uuid(&id_s)?,
-        user_id: parse_uuid(&user_s)?,
-        name: row.get("name"),
-        public_key: row.get("public_key"),
-        fingerprint: row.get("fingerprint"),
-        created_at: created_s,
-    })
-}
-
-fn map_sqlite_token(row: &sqlx::sqlite::SqliteRow) -> Result<AccessTokenRecord> {
-    let id_s: String = row.get("id");
-    let user_s: Option<String> = row.get("user_id");
-    let scopes_s: String = row.get("scopes");
-    let expires_s: Option<String> = row.get("expires_at");
-    let last_s: Option<String> = row.get("last_used_at");
-    let created_s: String = row.get("created_at");
-    let scopes: TokenScopes = serde_json::from_str(&scopes_s).unwrap_or_default();
-    Ok(AccessTokenRecord {
-        id: parse_uuid(&id_s)?,
-        user_id: user_s.as_deref().map(parse_uuid).transpose()?,
-        name: row.get("name"),
-        token_prefix: row.get("token_prefix"),
-        token_sha256: row.get("token_sha256"),
-        scopes,
-        expires_at: parse_opt_ts(expires_s),
-        last_used_at: parse_opt_ts(last_s),
-        created_at: parse_ts(&created_s)?,
-    })
 }
