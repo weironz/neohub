@@ -273,9 +273,34 @@ pub async fn fetch_repo_detail(
     }
 }
 
+/// Strip an optional YAML front-matter block (`---` ... `---`) at the top of a
+/// Hugging Face `README.md` model card, which otherwise renders as stray prose
+/// and bullets in the Model Intro tab.
+#[cfg(feature = "server")]
+fn strip_front_matter(md: &str) -> &str {
+    let s = md.strip_prefix('\u{feff}').unwrap_or(md);
+    let Some(first_nl) = s.find('\n') else {
+        return md;
+    };
+    if s[..first_nl].trim_end_matches('\r').trim() != "---" {
+        return md;
+    }
+    let rest_start = first_nl + 1;
+    let mut offset = rest_start;
+    for line in s[rest_start..].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r').trim();
+        if trimmed == "---" || trimmed == "..." {
+            return &s[offset + line.len()..];
+        }
+        offset += line.len();
+    }
+    md
+}
+
 #[cfg(feature = "server")]
 fn render_markdown_safe(md: &str) -> String {
     use pulldown_cmark::{html, Options, Parser};
+    let md = strip_front_matter(md);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -1343,5 +1368,22 @@ mod readme_sanitizer_tests {
     fn links_get_noopener_noreferrer() {
         let out = render_markdown_safe("[safe](https://example.com)");
         assert!(out.contains("rel=\"noopener noreferrer\""), "output: {out}");
+    }
+
+    #[test]
+    fn yaml_front_matter_is_stripped_before_rendering() {
+        let md = "---\nlicense: mit\npipeline_tag: text-generation\ntags:\n- a\n---\n# Hello\n\nBody text\n";
+        let out = render_markdown_safe(md);
+        assert!(out.contains("<h1>Hello</h1>"), "output: {out}");
+        assert!(out.contains("Body text"), "output: {out}");
+        assert!(!out.contains("pipeline_tag"), "front matter leaked: {out}");
+        assert!(!out.contains("<hr"), "front matter rendered as hr: {out}");
+    }
+
+    #[test]
+    fn unterminated_front_matter_is_left_intact() {
+        let md = "---\nlicense: mit\n\n# Still here\n";
+        let out = render_markdown_safe(md);
+        assert!(out.contains("Still here"), "output: {out}");
     }
 }
