@@ -32,9 +32,10 @@ const config: Config = {
 
   i18n: {
     defaultLocale: 'zh-CN',
-    locales: ['zh-CN'],
+    locales: ['zh-CN', 'en'],
     localeConfigs: {
-      'zh-CN': {label: '简体中文'},
+      'zh-CN': {label: '简体中文', htmlLang: 'zh-CN'},
+      en: {label: 'English', htmlLang: 'en'},
     },
   },
 
@@ -77,6 +78,10 @@ const config: Config = {
         {to: '/', label: '首页', position: 'left'},
         {to: '/docs/architecture', label: '架构设计', position: 'left'},
         {to: '/docs/intro', label: '文档', position: 'left'},
+        {
+          type: 'localeDropdown',
+          position: 'right',
+        },
         {
           href: 'https://github.com/weironz/neohub',
           label: 'GitHub',

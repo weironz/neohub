@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import Layout from '@theme/Layout';
 import Link from '@docusaurus/Link';
+import Translate, {translate} from '@docusaurus/Translate';
 import {
   Zap,
   ShieldCheck,
@@ -38,73 +39,166 @@ function Reveal({
 }
 
 const QUICKSTART_CMD = [
-  '# 1) 单二进制启动（内置 SQLite WAL + 本地 CAS，零外部依赖）',
+  translate({
+    id: 'homepage.quickstart.line1',
+    message: '# 1) 单二进制启动（内置 SQLite WAL + 本地 CAS，零外部依赖）',
+  }),
   'neohub-server serve \\',
   '  --listen 0.0.0.0:8080 \\',
   '  --db-url "sqlite:///var/lib/neohub/meta.db?mode=rwc" \\',
   '  --storage-fs-root "/var/lib/neohub/cas"',
   '',
-  '# 2) 推理节点零改造接入（示例地址）',
+  translate({
+    id: 'homepage.quickstart.line2',
+    message: '# 2) 推理节点零改造接入（示例地址）',
+  }),
   'export HF_ENDPOINT="http://neohub.idc.internal:8080"',
 ].join('\n');
 
 const HIGHLIGHTS = [
-  {value: '100% Pure Rust', label: '单一静态二进制，无 GC 抖动'},
-  {value: '零 Node / Redis', label: '运行时只需二进制 + 存储卷'},
-  {value: '10G–100G', label: '面向机房内网线速分发设计'},
-  {value: 'SQLite / PG', label: '单机开箱即用，多副本平滑扩展'},
+  {
+    value: '100% Pure Rust',
+    label: translate({
+      id: 'homepage.highlight.pureRust',
+      message: '单一静态二进制，无 GC 抖动',
+    }),
+  },
+  {
+    value: translate({
+      id: 'homepage.highlight.noDepsValue',
+      message: '零 Node / Redis',
+    }),
+    label: translate({
+      id: 'homepage.highlight.noDeps',
+      message: '运行时只需二进制 + 存储卷',
+    }),
+  },
+  {
+    value: '10G–100G',
+    label: translate({
+      id: 'homepage.highlight.bandwidth',
+      message: '面向机房内网线速分发设计',
+    }),
+  },
+  {
+    value: 'SQLite / PG',
+    label: translate({
+      id: 'homepage.highlight.databases',
+      message: '单机开箱即用，多副本平滑扩展',
+    }),
+  },
 ];
 
 const FEATURES = [
   {
     icon: <Server className="w-6 h-6" />,
-    title: '单二进制前后端一体交付',
-    desc: 'Dioxus 0.7 Fullstack 管理控制台、Axum 0.8 HF 协议数据面与同步引擎编译进同一可执行文件，边缘一体机与核心 IDC 使用同一套交付物。',
+    title: translate({
+      id: 'homepage.feature.singleBinary.title',
+      message: '单二进制前后端一体交付',
+    }),
+    desc: translate({
+      id: 'homepage.feature.singleBinary.desc',
+      message:
+        'Dioxus 0.7 Fullstack 管理控制台、Axum 0.8 HF 协议数据面与同步引擎编译进同一可执行文件，边缘一体机与核心 IDC 使用同一套交付物。',
+    }),
   },
   {
     icon: <Layers className="w-6 h-6" />,
-    title: 'CAS 去重 + Singleflight 穿透',
-    desc: '相同权重分片按内容寻址只存一份；多节点并发冷启动时合并为单次回源，边拉边发流式穿透，避免带宽放大与上游限流。',
+    title: translate({
+      id: 'homepage.feature.cas.title',
+      message: 'CAS 去重 + Singleflight 穿透',
+    }),
+    desc: translate({
+      id: 'homepage.feature.cas.desc',
+      message:
+        '相同权重分片按内容寻址只存一份；多节点并发冷启动时合并为单次回源，边拉边发流式穿透，避免带宽放大与上游限流。',
+    }),
   },
   {
     icon: <GitBranch className="w-6 h-6" />,
-    title: 'HF 协议无感兼容',
-    desc: '原生兼容 Hugging Face Hub HTTP / Git LFS / NDJSON Commit 与 Xet CAS-Bridge 重定向，vLLM、SGLang、Dynamo 与 hf CLI 只需改一行 HF_ENDPOINT。',
+    title: translate({
+      id: 'homepage.feature.hfProtocol.title',
+      message: 'HF 协议无感兼容',
+    }),
+    desc: translate({
+      id: 'homepage.feature.hfProtocol.desc',
+      message:
+        '原生兼容 Hugging Face Hub HTTP / Git LFS / NDJSON Commit 与 Xet CAS-Bridge 重定向，vLLM、SGLang、Dynamo 与 hf CLI 只需改一行 HF_ENDPOINT。',
+    }),
   },
   {
     icon: <ShieldCheck className="w-6 h-6" />,
-    title: 'RBAC、审计与配额',
-    desc: '项目成员角色、细粒度访问令牌、SSH 公钥、操作审计与存储配额全部内置，私有微调权重也能安全托管在机房内部。',
+    title: translate({
+      id: 'homepage.feature.rbac.title',
+      message: 'RBAC、审计与配额',
+    }),
+    desc: translate({
+      id: 'homepage.feature.rbac.desc',
+      message:
+        '项目成员角色、细粒度访问令牌、SSH 公钥、操作审计与存储配额全部内置，私有微调权重也能安全托管在机房内部。',
+    }),
   },
   {
     icon: <Network className="w-6 h-6" />,
-    title: '多机房远程同步策略',
-    desc: 'Pull / Push 同步规则支持 glob 目录发现、Cron 定时调度、带宽限速、覆盖控制与目标项目重命名，打通跨机房分发链路。',
+    title: translate({
+      id: 'homepage.feature.sync.title',
+      message: '多机房远程同步策略',
+    }),
+    desc: translate({
+      id: 'homepage.feature.sync.desc',
+      message:
+        'Pull / Push 同步规则支持 glob 目录发现、Cron 定时调度、带宽限速、覆盖控制与目标项目重命名，打通跨机房分发链路。',
+    }),
   },
   {
     icon: <Database className="w-6 h-6" />,
-    title: 'SQLite + PostgreSQL 双后端',
-    desc: '原生双引擎抽象而非受限的通用层：边缘单机用 SQLite WAL 零运维，生产集群切 PostgreSQL 支撑多副本无状态水平扩展。',
+    title: translate({
+      id: 'homepage.feature.databases.title',
+      message: 'SQLite + PostgreSQL 双后端',
+    }),
+    desc: translate({
+      id: 'homepage.feature.databases.desc',
+      message:
+        '原生双引擎抽象而非受限的通用层：边缘单机用 SQLite WAL 零运维，生产集群切 PostgreSQL 支撑多副本无状态水平扩展。',
+    }),
   },
 ];
 
 const ARCH_STEPS = [
   {
     num: '01',
-    title: 'GPU 节点并发拉取',
-    desc: '16–64 台节点注入同一个 HF_ENDPOINT，无需修改推理镜像或业务代码。',
+    title: translate({
+      id: 'homepage.arch.step1.title',
+      message: 'GPU 节点并发拉取',
+    }),
+    desc: translate({
+      id: 'homepage.arch.step1.desc',
+      message: '16–64 台节点注入同一个 HF_ENDPOINT，无需修改推理镜像或业务代码。',
+    }),
     icon: <Zap className="w-5 h-5" />,
   },
   {
     num: '02',
-    title: 'NeoHub 合并回源',
-    desc: 'Singleflight 将同一文件的并发请求合并为一次上游拉取，CAS 按 SHA-256 去重落盘。',
+    title: translate({
+      id: 'homepage.arch.step2.title',
+      message: 'NeoHub 合并回源',
+    }),
+    desc: translate({
+      id: 'homepage.arch.step2.desc',
+      message: 'Singleflight 将同一文件的并发请求合并为一次上游拉取，CAS 按 SHA-256 去重落盘。',
+    }),
     icon: <Layers className="w-5 h-5" />,
   },
   {
     num: '03',
-    title: '内网线速边拉边发',
-    desc: '已有分片直接命中本地 CAS，新分片流式分发给所有等待节点，冷启动不再打满公网出口。',
+    title: translate({
+      id: 'homepage.arch.step3.title',
+      message: '内网线速边拉边发',
+    }),
+    desc: translate({
+      id: 'homepage.arch.step3.desc',
+      message: '已有分片直接命中本地 CAS，新分片流式分发给所有等待节点，冷启动不再打满公网出口。',
+    }),
     icon: <Network className="w-5 h-5" />,
   },
 ];
@@ -124,8 +218,15 @@ export default function Home(): React.ReactElement {
 
   return (
     <Layout
-      title="NeoHub — 开源 AI 模型权重中心与内网分发缓存引擎"
-      description="纯 Rust 编写的高性能开源 AI 模型权重中心与内网分发缓存引擎：单二进制交付、HF 协议无感兼容、CAS 去重与 Singleflight 流式穿透。"
+      title={translate({
+        id: 'homepage.meta.title',
+        message: 'NeoHub — 开源 AI 模型权重中心与内网分发缓存引擎',
+      })}
+      description={translate({
+        id: 'homepage.meta.description',
+        message:
+          '纯 Rust 编写的高性能开源 AI 模型权重中心与内网分发缓存引擎：单二进制交付、HF 协议无感兼容、CAS 去重与 Singleflight 流式穿透。',
+      })}
     >
       <main className="homepage-content">
         {/* Hero */}
@@ -138,32 +239,37 @@ export default function Home(): React.ReactElement {
           <div className="mx-auto max-w-6xl px-6 text-center">
             <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-400/10 px-4 py-1.5 text-sm font-medium text-sky-300">
               <Zap className="h-4 w-4" aria-hidden="true" />
-              100% Pure Rust · 单二进制交付 · MIT 开源
+              <Translate id="homepage.hero.badge">
+                100% Pure Rust · 单二进制交付 · MIT 开源
+              </Translate>
             </div>
             <h1 className="mx-auto max-w-4xl text-4xl font-extrabold leading-tight tracking-tight text-white sm:text-6xl">
-              开源 AI 模型权重中心
+              <Translate id="homepage.hero.title1">开源 AI 模型权重中心</Translate>
               <span className="mt-2 block bg-gradient-to-r from-sky-300 to-cyan-400 bg-clip-text text-transparent">
-                与内网分发缓存引擎
+                <Translate id="homepage.hero.title2">与内网分发缓存引擎</Translate>
               </span>
             </h1>
             <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-slate-400 sm:text-lg">
-              专为 <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">vLLM</code> /
+              <Translate id="homepage.hero.lead1">专为</Translate>{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">vLLM</code> /
               <code className="ml-1 rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">SGLang</code> /
               <code className="ml-1 rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">NVIDIA Dynamo</code>{' '}
-              大规模 GPU 推理集群设计。一行 <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">HF_ENDPOINT</code>{' '}
-              无感接入，一次回源，全集群共享内网线速分发。
+              <Translate id="homepage.hero.lead2">大规模 GPU 推理集群设计。一行</Translate>{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">HF_ENDPOINT</code>{' '}
+              <Translate id="homepage.hero.lead3">无感接入，一次回源，全集群共享内网线速分发。</Translate>
             </p>
 
             <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
               <Link className="button button--primary button--lg px-8" to="/docs/getting-started">
-                快速开始 <ArrowRight className="ml-2 inline h-4 w-4" aria-hidden="true" />
+                <Translate id="homepage.hero.ctaPrimary">快速开始</Translate>{' '}
+                <ArrowRight className="ml-2 inline h-4 w-4" aria-hidden="true" />
               </Link>
               <Link
                 className="button button--secondary button--lg px-8"
                 href="https://github.com/weironz/neohub"
               >
                 <GitBranch className="mr-2 inline h-4 w-4" aria-hidden="true" />
-                GitHub 源码
+                <Translate id="homepage.hero.ctaSecondary">GitHub 源码</Translate>
               </Link>
             </div>
 
@@ -172,16 +278,23 @@ export default function Home(): React.ReactElement {
               <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
                 <span className="flex items-center gap-2 text-xs font-medium text-slate-400">
                   <Terminal className="h-4 w-4 text-sky-400" aria-hidden="true" />
-                  两分钟启动并接入
+                  <Translate id="homepage.quickstart.title">两分钟启动并接入</Translate>
                 </span>
                 <button
                   type="button"
                   onClick={copyCommand}
-                  aria-label="复制快速开始命令"
+                  aria-label={translate({
+                    id: 'homepage.quickstart.copyAria',
+                    message: '复制快速开始命令',
+                  })}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-300 transition-colors hover:border-sky-400/60 hover:text-sky-300 focus:outline-none focus:ring-2 focus:ring-sky-400"
                 >
                   {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? '已复制' : '复制'}
+                  {copied ? (
+                    <Translate id="homepage.quickstart.copied">已复制</Translate>
+                  ) : (
+                    <Translate id="homepage.quickstart.copy">复制</Translate>
+                  )}
                 </button>
               </div>
               <pre className="overflow-x-auto p-5 text-xs leading-relaxed text-slate-300 sm:text-sm">
@@ -207,9 +320,13 @@ export default function Home(): React.ReactElement {
         <section id="features" className="py-20 sm:py-28">
           <div className="mx-auto max-w-6xl px-6">
             <Reveal className="text-center">
-              <h2 className="text-3xl font-bold text-white sm:text-4xl">为大规模 GPU 推理集群而设计</h2>
+              <h2 className="text-3xl font-bold text-white sm:text-4xl">
+                <Translate id="homepage.features.title">为大规模 GPU 推理集群而设计</Translate>
+              </h2>
               <p className="mx-auto mt-4 max-w-2xl text-slate-400">
-                收敛「私有模型仓库」与「机房内网线速缓存」进单一纯 Rust 二进制，去掉繁琐的中间件拼装。
+                <Translate id="homepage.features.subtitle">
+                  收敛「私有模型仓库」与「机房内网线速缓存」进单一纯 Rust 二进制，去掉繁琐的中间件拼装。
+                </Translate>
               </p>
             </Reveal>
             <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -232,9 +349,13 @@ export default function Home(): React.ReactElement {
         <section id="architecture" className="border-t border-slate-800/80 bg-[#10151c]/70 py-20 sm:py-28">
           <div className="mx-auto max-w-6xl px-6">
             <Reveal className="text-center">
-              <h2 className="text-3xl font-bold text-white sm:text-4xl">一次回源，全集群共享</h2>
+              <h2 className="text-3xl font-bold text-white sm:text-4xl">
+                <Translate id="homepage.arch.title">一次回源，全集群共享</Translate>
+              </h2>
               <p className="mx-auto mt-4 max-w-2xl text-slate-400">
-                同一模型分片在数百 GB 并发冷启动下只从公网拉取一次，其余节点直接由本地 CAS 与内网流式分发满足。
+                <Translate id="homepage.arch.subtitle">
+                  同一模型分片在数百 GB 并发冷启动下只从公网拉取一次，其余节点直接由本地 CAS 与内网流式分发满足。
+                </Translate>
               </p>
             </Reveal>
             <div className="mt-12 grid gap-6 md:grid-cols-3">
@@ -257,8 +378,13 @@ export default function Home(): React.ReactElement {
               <div className="mt-8 flex items-start gap-3 rounded-xl border border-sky-400/20 bg-sky-400/5 p-5">
                 <Lock className="mt-0.5 h-5 w-5 flex-shrink-0 text-sky-400" aria-hidden="true" />
                 <p className="text-sm leading-relaxed text-slate-300">
-                  客户端零改造：推理引擎、<code>hf</code> CLI 与 Git LFS 均使用标准 Hugging Face 协议；
-                  私有仓库通过项目角色与访问令牌控制，数据面与浏览器会话鉴权无缝衔接。
+                  <Translate id="homepage.arch.note1">客户端零改造：推理引擎、</Translate>{' '}
+                  <code>hf</code>{' '}
+                  <Translate id="homepage.arch.note2">CLI 与 Git LFS 均使用标准 Hugging Face 协议；</Translate>
+                  <br />
+                  <Translate id="homepage.arch.note3">
+                    私有仓库通过项目角色与访问令牌控制，数据面与浏览器会话鉴权无缝衔接。
+                  </Translate>
                 </p>
               </div>
             </Reveal>
@@ -270,20 +396,22 @@ export default function Home(): React.ReactElement {
           <div className="mx-auto max-w-4xl px-6 text-center">
             <Reveal>
               <h2 className="text-3xl font-bold text-white sm:text-4xl">
-                把权重分发从「分钟级等待」变成「内网线速」
+                <Translate id="homepage.cta.title">
+                  把权重分发从「分钟级等待」变成「内网线速」
+                </Translate>
               </h2>
               <p className="mx-auto mt-4 max-w-xl text-slate-400">
-                只需一台带 NVMe 的节点与一条 <code>HF_ENDPOINT</code>，即可开始体验。
+                <Translate id="homepage.cta.subtitle">
+                  只需一台带 NVMe 的节点与一条 HF_ENDPOINT，即可开始体验。
+                </Translate>
               </p>
               <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <Link className="button button--primary button--lg px-8" to="/docs/getting-started">
-                  阅读快速开始 <ArrowRight className="ml-2 inline h-4 w-4" aria-hidden="true" />
+                  <Translate id="homepage.cta.primary">阅读快速开始</Translate>{' '}
+                  <ArrowRight className="ml-2 inline h-4 w-4" aria-hidden="true" />
                 </Link>
-                <Link
-                  className="button button--secondary button--lg px-8"
-                  to="/docs/architecture"
-                >
-                  了解架构设计
+                <Link className="button button--secondary button--lg px-8" to="/docs/architecture">
+                  <Translate id="homepage.cta.secondary">了解架构设计</Translate>
                 </Link>
               </div>
             </Reveal>

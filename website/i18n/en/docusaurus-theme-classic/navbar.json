@@ -1,0 +1,30 @@
+{
+  "title": {
+    "message": "NeoHub",
+    "description": "The title in the navbar"
+  },
+  "logo.alt": {
+    "message": "NeoHub Logo",
+    "description": "The alt text of navbar logo"
+  },
+  "item.label.首页": {
+    "message": "Home",
+    "description": "Navbar item with label 首页"
+  },
+  "item.label.架构设计": {
+    "message": "Architecture",
+    "description": "Navbar item with label 架构设计"
+  },
+  "item.label.文档": {
+    "message": "Docs",
+    "description": "Navbar item with label 文档"
+  },
+  "item.label.GitHub": {
+    "message": "GitHub",
+    "description": "Navbar item with label GitHub"
+  },
+  "item.label.快速开始": {
+    "message": "Quick Start",
+    "description": "Navbar item with label 快速开始"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "version.label": {
+    "message": "Next",
+    "description": "The label for version current"
+  },
+  "sidebar.docs.category.架构与能力": {
+    "message": "Architecture & Capabilities",
+    "description": "The label for category '架构与能力' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.运维参考": {
+    "message": "Operations Reference",
+    "description": "The label for category '运维参考' in sidebar 'docs'"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "link.title.文档": {
+    "message": "Documentation",
+    "description": "The title of the footer links column with title=文档 in the footer"
+  },
+  "link.title.集成": {
+    "message": "Integrations",
+    "description": "The title of the footer links column with title=集成 in the footer"
+  },
+  "link.title.社区": {
+    "message": "Community",
+    "description": "The title of the footer links column with title=社区 in the footer"
+  },
+  "link.item.label.NeoHub 简介": {
+    "message": "About NeoHub",
+    "description": "The label of footer link with label=NeoHub 简介 linking to /docs/intro"
+  },
+  "link.item.label.快速开始": {
+    "message": "Quick Start",
+    "description": "The label of footer link with label=快速开始 linking to /docs/getting-started"
+  },
+  "link.item.label.架构设计": {
+    "message": "Architecture",
+    "description": "The label of footer link with label=架构设计 linking to /docs/architecture"
+  },
+  "link.item.label.vLLM / SGLang / Dynamo": {
+    "message": "vLLM / SGLang / Dynamo",
+    "description": "The label of footer link with label=vLLM / SGLang / Dynamo linking to /docs/integrations"
+  },
+  "link.item.label.CLI 与 MCP": {
+    "message": "CLI & MCP",
+    "description": "The label of footer link with label=CLI 与 MCP linking to /docs/cli"
+  },
+  "link.item.label.部署与运维": {
+    "message": "Deployment & Operations",
+    "description": "The label of footer link with label=部署与运维 linking to /docs/deployment"
+  },
+  "link.item.label.GitHub 仓库": {
+    "message": "GitHub Repository",
+    "description": "The label of footer link with label=GitHub 仓库 linking to https://github.com/weironz/neohub"
+  },
+  "link.item.label.问题反馈": {
+    "message": "Report an Issue",
+    "description": "The label of footer link with label=问题反馈 linking to https://github.com/weironz/neohub/issues"
+  },
+  "copyright": {
+    "message": "MIT License · NeoHub · Website skeleton adapted from MatrixHub website (Apache-2.0), see NOTICE.md",
+    "description": "The footer copyright"
+  }
+}
