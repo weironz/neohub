@@ -1,4 +1,4 @@
-use super::i18n::{t, use_lang, PrefsControls};
+use super::i18n::{t, use_lang, QuickPrefs, SettingsMenu};
 use super::{AuthState, Route};
 use crate::rpc::{logout_rpc, AuthSessionDto};
 use dioxus::prelude::*;
@@ -51,7 +51,7 @@ pub fn Shell() -> Element {
                 Link { class: nav_cls(Route::Audit {}), to: Route::Audit {}, "{t(lang, \"审计日志\", \"Audit Logs\")}" }
 
                 div { class: "sidebar-footer",
-                    PrefsControls { compact: true }
+                    SettingsMenu {}
                     div { class: "kpi-meta", style: "padding: 0 2px; margin-top: 0;",
                         "{t(lang, \"当前登录：\", \"Signed in as \")}"
                         strong { style: "color: var(--heading);", "{username}" }
@@ -75,6 +75,10 @@ pub fn Shell() -> Element {
                 }
             }
             main { class: "content",
+                div { class: "content-header",
+                    div { class: "content-header-spacer" }
+                    QuickPrefs {}
+                }
                 Outlet::<Route> {}
             }
         }

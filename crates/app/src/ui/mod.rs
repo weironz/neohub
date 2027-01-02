@@ -480,6 +480,64 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
   }
 }
 
+/* === settings menu + quick prefs === */
+.content-header {
+  display: flex; align-items: center; justify-content: flex-end;
+  margin-bottom: 8px;
+}
+.content-header-spacer { flex: 1; }
+.quick-prefs { display: flex; gap: 6px; }
+.icon-btn {
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--muted); width: 32px; height: 32px;
+  border-radius: 8px; cursor: pointer; font-size: 0.82rem; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.icon-btn:hover { color: var(--heading); background: var(--surface-2); }
+.settings-wrap { position: relative; }
+.gear-btn {
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--muted); border-radius: 8px; cursor: pointer;
+  padding: 6px 10px; font-size: 0.8rem; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.gear-btn:hover { color: var(--heading); background: var(--surface-2); }
+.gear-btn[aria-expanded="true"] {
+  color: var(--heading); border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.gear-icon { font-size: 0.95rem; line-height: 1; }
+.pop-backdrop {
+  position: fixed; inset: 0; z-index: 50;
+  background: transparent; border: none; cursor: default; padding: 0;
+}
+.settings-pop {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60;
+  min-width: 210px; padding: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.settings-group { display: flex; flex-direction: column; gap: 6px; }
+.settings-group-label {
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--muted);
+}
+:root[data-theme="dark"] .settings-pop {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .settings-pop {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  }
+}
+@media (max-width: 960px) {
+  .settings-pop {
+    bottom: auto; top: calc(100% + 8px); left: auto; right: 0;
+  }
+}
+
 /* --- #10 responsive: <=960px sidebar becomes horizontal top bar --- */
 @media (max-width: 960px) {
   .shell { flex-direction: column; }
