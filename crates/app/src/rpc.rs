@@ -907,6 +907,236 @@ pub async fn change_own_password_rpc(input: ChangePasswordInput) -> Result<(), S
     }
 }
 
+/// ── Self-service profile (per-user scoped, no admin required) ──
+
+#[cfg(feature = "server")]
+fn compute_expires_at(days: Option<u64>) -> Option<chrono::DateTime<chrono::Utc>> {
+    days.filter(|&d| d > 0)
+        .map(|d| chrono::Utc::now() + chrono::Duration::days(d.min(3650) as i64))
+}
+
+#[cfg(feature = "server")]
+async fn current_db_user_id(ctx: &UiContext) -> Result<(String, bool, Uuid), ServerFnError> {
+    let headers = dioxus::fullstack::FullstackContext::current()
+        .map(|fc| fc.parts_mut().headers.clone())
+        .unwrap_or_default();
+    let id = crate::web_auth::verify_session_or_admin(&ctx.state, &headers)
+        .await
+        .ok_or_else(|| ServerFnError::new("not authenticated"))?;
+    let user = ctx
+        .state
+        .db
+        .auth()
+        .get_user_by_username(&id.username)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+        .ok_or_else(|| ServerFnError::new("profile requires a database user account"))?;
+    Ok((id.username, id.is_admin, user.id))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyTokenDto {
+    pub id: String,
+    pub name: String,
+    pub token_prefix: String,
+    pub is_admin: bool,
+    pub public_proxy_read: bool,
+    pub expires_at: Option<String>,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMyTokenInput {
+    pub name: String,
+    pub public_proxy_read: bool,
+    /// Days until expiry; `None` or 0 = never expires.
+    pub expires_days: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyEventDto {
+    pub created_at: String,
+    pub action: String,
+    pub project_name: Option<String>,
+    pub repo_name: Option<String>,
+    pub status_code: i32,
+    pub duration_ms: i64,
+    pub bytes_transferred: i64,
+}
+
+#[get("/api/ui/my/tokens")]
+pub async fn my_tokens() -> Result<Vec<MyTokenDto>, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let tokens = ctx
+            .state
+            .db
+            .auth()
+            .list_tokens_for_user(user_id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(tokens
+            .into_iter()
+            .map(|t| MyTokenDto {
+                id: t.id.to_string(),
+                name: t.name,
+                token_prefix: t.token_prefix,
+                is_admin: t.scopes.is_admin,
+                public_proxy_read: t.scopes.public_proxy_read,
+                expires_at: t.expires_at.map(neohub_types::format_ts_utc),
+                last_used_at: t.last_used_at.map(neohub_types::format_ts_utc),
+                created_at: neohub_types::format_ts_utc(t.created_at),
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/my/token-create")]
+pub async fn create_my_token(
+    input: CreateMyTokenInput,
+) -> Result<neohub_types::IssueTokenResponse, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(ServerFnError::new("token name cannot be empty"));
+        }
+        // Self-service tokens are never admin tokens and carry no project grants.
+        let scopes = neohub_types::TokenScopes {
+            is_admin: false,
+            public_proxy_read: input.public_proxy_read,
+            global: vec![],
+            projects: std::collections::BTreeMap::new(),
+        };
+        let (plaintext, prefix, sha256) = neohub_hf_api::auth::generate_token("w");
+        let expires_at = compute_expires_at(input.expires_days);
+        let rec = ctx
+            .state
+            .db
+            .auth()
+            .create_token(Some(user_id), name, &prefix, &sha256, &scopes, expires_at)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let _ = ctx
+            .state
+            .db
+            .audit()
+            .record(neohub_db::repos::audit::NewAuditEvent {
+                actor_user_id: Some(user_id),
+                actor_token_prefix: Some(prefix.clone()),
+                action: "token.issue".to_string(),
+                status_code: 201,
+                detail: serde_json::json!({ "name": rec.name, "scope": "self" }),
+                ..Default::default()
+            })
+            .await;
+        Ok(neohub_types::IssueTokenResponse {
+            id: rec.id,
+            name: rec.name,
+            token_prefix: rec.token_prefix,
+            token: plaintext,
+            expires_at: rec.expires_at,
+            created_at: rec.created_at,
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[post("/api/ui/my/token-revoke")]
+pub async fn revoke_my_token(token_id: String) -> Result<bool, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let id = Uuid::parse_str(&token_id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        // Ownership check: users may only revoke their own tokens.
+        let rec = ctx
+            .state
+            .db
+            .auth()
+            .get_token_by_id(id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        if rec.is_none() || rec.as_ref().and_then(|t| t.user_id) != Some(user_id) {
+            return Err(ServerFnError::new("token not found or not owned by you"));
+        }
+        let ok = ctx
+            .state
+            .db
+            .auth()
+            .delete_token(id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        if ok {
+            let _ = ctx
+                .state
+                .db
+                .audit()
+                .record(neohub_db::repos::audit::NewAuditEvent {
+                    actor_user_id: Some(user_id),
+                    action: "token.revoke".to_string(),
+                    status_code: 200,
+                    detail: serde_json::json!({ "token_id": id, "scope": "self" }),
+                    ..Default::default()
+                })
+                .await;
+        }
+        Ok(ok)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
+#[get("/api/ui/my/events")]
+pub async fn my_recent_events() -> Result<Vec<MyEventDto>, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let ctx = get_ctx()?;
+        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        // Limitation: AuditStore::list has no actor_user_id filter, so we scan
+        // the most recent 500 events and filter client-side of the query.
+        let all = ctx
+            .state
+            .db
+            .audit()
+            .list(None, None, 500)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(all
+            .into_iter()
+            .filter(|e| e.actor_user_id == Some(user_id))
+            .take(20)
+            .map(|e| MyEventDto {
+                created_at: neohub_types::format_ts_utc(e.created_at),
+                action: e.action,
+                project_name: e.project_name,
+                repo_name: e.repo_name,
+                status_code: e.status_code,
+                duration_ms: e.duration_ms,
+                bytes_transferred: e.bytes_transferred,
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!()
+    }
+}
+
 #[post("/api/ui/user-reset-password")]
 pub async fn reset_user_password_rpc(input: ResetPasswordInput) -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
@@ -938,6 +1168,32 @@ pub async fn delete_user_rpc(user_id: String) -> Result<String, ServerFnError> {
     #[cfg(not(feature = "server"))]
     {
         unreachable!()
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod profile_helpers_tests {
+    use super::compute_expires_at;
+
+    #[test]
+    fn expires_at_none_means_never() {
+        assert!(compute_expires_at(None).is_none());
+        assert!(compute_expires_at(Some(0)).is_none());
+    }
+
+    #[test]
+    fn expires_at_respects_days() {
+        let exp = compute_expires_at(Some(7)).expect("7 days must yield expiry");
+        let secs = exp.timestamp() - chrono::Utc::now().timestamp();
+        // 7 days = 604800s; allow scheduling jitter.
+        assert!(secs > 600_000 && secs <= 605_000, "secs={secs}");
+    }
+
+    #[test]
+    fn expires_at_caps_large_input() {
+        let exp = compute_expires_at(Some(1_000_000)).expect("capped to 3650 days");
+        let secs = exp.timestamp() - chrono::Utc::now().timestamp();
+        assert!(secs <= 3650 * 86_400 + 5, "secs={secs}");
     }
 }
 

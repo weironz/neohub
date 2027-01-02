@@ -1,4 +1,5 @@
 use super::i18n::{t, use_lang};
+use super::use_model::UseModelDrawer;
 use crate::rpc::{fetch_repo_detail, toggle_repo_pin, trigger_prewarm, RepoFileDto};
 use dioxus::prelude::*;
 use neohub_types::{format_bytes, CreateSyncJobRequest, JobType, RepoKind};
@@ -84,6 +85,81 @@ fn page_slice<'a>(files: &[&'a RepoFileDto], visible: usize) -> Vec<&'a RepoFile
     files.iter().take(visible).copied().collect()
 }
 
+/// One navigation level of the file tree: the immediate child directories and
+/// the files directly inside `current_dir`.
+struct TreeView<'a> {
+    dirs: Vec<String>,
+    files: Vec<&'a RepoFileDto>,
+}
+
+/// Normalize a directory path: trim surrounding slashes / whitespace.
+fn normalized_dir(dir: &str) -> String {
+    dir.trim().trim_matches('/').to_string()
+}
+
+/// Group `files` for directory navigation. Only entries directly inside
+/// `current_dir` are returned: files as-is, deeper paths collapsed into their
+/// first path segment (deduped, sorted). `""` means the repo root.
+fn build_tree_view<'a>(files: &'a [RepoFileDto], current_dir: &str) -> TreeView<'a> {
+    let dir = normalized_dir(current_dir);
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let mut dirs: Vec<String> = Vec::new();
+    let mut out_files: Vec<&RepoFileDto> = Vec::new();
+    for f in files {
+        let p = f.file_path.as_str();
+        if !p.starts_with(&prefix) || p.len() == prefix.len() {
+            continue;
+        }
+        let rest = &p[prefix.len()..];
+        match rest.find('/') {
+            None => out_files.push(f),
+            Some(idx) => {
+                let d = format!("{prefix}{}", &rest[..idx]);
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+    }
+    dirs.sort();
+    TreeView {
+        dirs,
+        files: out_files,
+    }
+}
+
+/// Breadcrumb trail for `current_dir`: `(label, target_dir)` pairs, excluding
+/// the root entry which is always rendered first.
+fn breadcrumb_parts(current_dir: &str) -> Vec<(String, String)> {
+    let dir = normalized_dir(current_dir);
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    for seg in dir.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        out.push((seg.to_string(), acc.clone()));
+    }
+    out
+}
+
+/// Show `path` relative to `current_dir` (falls back to the full path).
+fn relative_name<'a>(path: &'a str, current_dir: &str) -> &'a str {
+    let dir = normalized_dir(current_dir);
+    if dir.is_empty() {
+        return path;
+    }
+    path.strip_prefix(&format!("{dir}/")).unwrap_or(path)
+}
+
 #[component]
 pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
     let lang = use_lang();
@@ -92,6 +168,8 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
     let mut file_query = use_signal(String::new);
     let mut file_sort = use_signal(FileSort::default);
     let mut visible_count = use_signal(|| FILE_PAGE_SIZE);
+    let mut current_dir = use_signal(String::new);
+    let mut use_model_open = use_signal(|| false);
     let rt_c = repo_type.clone();
     let ns_c = ns.clone();
     let repo_c = repo.clone();
@@ -104,6 +182,10 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
     });
 
     rsx! {
+        UseModelDrawer {
+            repo_path: format!("{ns}/{repo}"),
+            open_signal: use_model_open,
+        }
         h1 { class: "page-title", "{ns}/{repo}" }
         match msg() {
             Some(n) => rsx! { div { class: "{n.card_class()}", role: "status", "{n.text()}" } },
@@ -127,8 +209,22 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                 let ns_btn = ns.clone();
                 let repo_btn = repo.clone();
                 let rt_btn = repo_type.clone();
-                let filtered = sort_files(filter_files(detail.files.iter(), &file_query()), file_sort());
+                let in_dir_mode = file_query().trim().is_empty();
+                let cur_dir = current_dir();
+                let (dirs_here, filtered) = if in_dir_mode {
+                    let v = build_tree_view(&detail.files, &cur_dir);
+                    (v.dirs, sort_files(v.files, file_sort()))
+                } else {
+                    let q = file_query();
+                    (
+                        Vec::new(),
+                        sort_files(filter_files(detail.files.iter(), &q), file_sort()),
+                    )
+                };
                 let shown = page_slice(&filtered, visible_count());
+                let total_rows = dirs_here.len() + filtered.len();
+                let shown_rows = dirs_here.len() + shown.len();
+                let crumbs = breadcrumb_parts(&cur_dir);
                 rsx! {
                     div { class: "row", style: "margin-bottom: 16px;",
                         span { class: "badge", "{r.sync_mode.as_str()}" }
@@ -199,6 +295,11 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                             },
                             "{t(lang, \"预热并固定\", \"Prewarm & Pin\")}"
                         }
+                        button {
+                            class: "btn btn-primary btn-sm",
+                            onclick: move |_| use_model_open.set(true),
+                            "{t(lang, \"使用此模型\", \"Use this model\")}"
+                        }
                     }
 
                     if meta.format.is_some() || meta.recommended_vram_gb.is_some() {
@@ -234,11 +335,43 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
 
                     div { class: "card",
                         h3 { style: "margin-top:0;", "{t(lang, \"文件列表\", \"Files\")} ({detail.files.len()})" }
-                        div { class: "row", style: "margin-bottom: 12px;",
+                        div { class: "row crumb-bar", style: "margin-bottom: 12px;",
+                            nav {
+                                class: "crumbs",
+                                "aria-label": t(lang, "目录导航", "Directory navigation"),
+                                button {
+                                    class: "crumb-btn",
+                                    r#type: "button",
+                                    "aria-current": if in_dir_mode && cur_dir.is_empty() { "page" } else { "false" },
+                                    onclick: move |_| {
+                                        current_dir.set(String::new());
+                                        visible_count.set(FILE_PAGE_SIZE);
+                                    },
+                                    "🏠 {t(lang, \"根目录\", \"Root\")}"
+                                }
+                                for (label, target) in crumbs.iter().cloned() {
+                                    span { class: "crumb-sep", "/" }
+                                    button {
+                                        class: "crumb-btn",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            current_dir.set(target.clone());
+                                            visible_count.set(FILE_PAGE_SIZE);
+                                        },
+                                        "{label}"
+                                    }
+                                }
+                            }
+                            if let Some(c) = &detail.commit_oid {
+                                span { class: "kpi-meta", style: "margin-top: 0;",
+                                    "rev: {&c[..12.min(c.len())]}"
+                                }
+                            }
+                            span { class: "crumb-spacer" }
                             input {
                                 class: "input",
-                                placeholder: t(lang, "按路径过滤...", "Filter by path..."),
-                                "aria-label": t(lang, "按路径过滤文件", "Filter files by path"),
+                                placeholder: t(lang, "搜索全部文件...", "Search all files..."),
+                                "aria-label": t(lang, "搜索全部文件", "Search all files"),
                                 value: "{file_query}",
                                 oninput: move |e| {
                                     file_query.set(e.value());
@@ -266,9 +399,32 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                                     }
                                 }
                                 tbody {
+                                    if in_dir_mode {
+                                        for d in dirs_here.iter().cloned() {
+                                            tr { key: "dir:{d}",
+                                                td { colspan: "4",
+                                                    button {
+                                                        class: "crumb-btn dir-btn",
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            current_dir.set(d.clone());
+                                                            visible_count.set(FILE_PAGE_SIZE);
+                                                        },
+                                                        "📁 {relative_name(&d, &cur_dir)}/"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     for f in shown.iter() {
-                                        tr {
-                                            td { class: "mono", "{f.file_path}" }
+                                        tr { key: "{f.file_path}",
+                                            td { class: "mono",
+                                                if in_dir_mode {
+                                                    "{relative_name(&f.file_path, &cur_dir)}"
+                                                } else {
+                                                    "{f.file_path}"
+                                                }
+                                            }
                                             td { "{format_bytes(f.size_bytes.max(0) as u64)}" }
                                             td {
                                                 if f.ready {
@@ -297,7 +453,7 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                                     "{t(lang, \"显示更多\", \"Show more\")}"
                                 }
                                 span { class: "kpi-meta",
-                                    "{t(lang, \"已显示\", \"Showing\")} {shown.len()} / {filtered.len()}"
+                                    "{t(lang, \"已显示\", \"Showing\")} {shown_rows} / {total_rows}"
                                 }
                             }
                         }
@@ -418,5 +574,80 @@ mod tests {
         assert_eq!(err.card_class(), "card badge-err");
         assert_eq!(ok.text(), "ok");
         assert_eq!(err.text(), "err");
+    }
+
+    fn tree_fixture() -> Vec<RepoFileDto> {
+        vec![
+            file("config.json", 100),
+            file("a/c.bin", 200),
+            file("a/b/x.bin", 300),
+            file("a/b/y.bin", 400),
+            file("z/deep/nested/f.bin", 500),
+        ]
+    }
+
+    fn paths<'a>(v: &'a TreeView<'a>) -> Vec<&'a str> {
+        v.files.iter().map(|f| f.file_path.as_str()).collect()
+    }
+
+    #[test]
+    fn build_tree_view_root_lists_dirs_and_files() {
+        let files = tree_fixture();
+        let v = build_tree_view(&files, "");
+        assert_eq!(v.dirs, vec!["a".to_string(), "z".to_string()]);
+        assert_eq!(paths(&v), vec!["config.json"]);
+    }
+
+    #[test]
+    fn build_tree_view_subdir_shows_only_direct_children() {
+        let files = tree_fixture();
+        let v = build_tree_view(&files, "a");
+        assert_eq!(v.dirs, vec!["a/b".to_string()]);
+        assert_eq!(paths(&v), vec!["a/c.bin"]);
+    }
+
+    #[test]
+    fn build_tree_view_collapses_nested_paths_and_dedupes() {
+        let files = tree_fixture();
+        let v = build_tree_view(&files, "z");
+        assert_eq!(v.dirs, vec!["z/deep".to_string()]);
+        assert!(v.files.is_empty());
+    }
+
+    #[test]
+    fn build_tree_view_unknown_dir_yields_empty_view() {
+        let files = tree_fixture();
+        let v = build_tree_view(&files, "no/such/dir");
+        assert!(v.dirs.is_empty());
+        assert!(v.files.is_empty());
+    }
+
+    #[test]
+    fn build_tree_view_tolerates_slash_edges() {
+        let files = tree_fixture();
+        let v = build_tree_view(&files, "/a/");
+        assert_eq!(v.dirs, vec!["a/b".to_string()]);
+        assert_eq!(paths(&v), vec!["a/c.bin"]);
+    }
+
+    #[test]
+    fn breadcrumb_parts_builds_label_target_pairs() {
+        assert!(breadcrumb_parts("").is_empty());
+        let parts = breadcrumb_parts("a/b/c");
+        assert_eq!(
+            parts,
+            vec![
+                ("a".to_string(), "a".to_string()),
+                ("b".to_string(), "a/b".to_string()),
+                ("c".to_string(), "a/b/c".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_name_strips_current_dir_prefix() {
+        assert_eq!(relative_name("a/b/x.bin", "a/b"), "x.bin");
+        assert_eq!(relative_name("a/b/x.bin", ""), "a/b/x.bin");
+        assert_eq!(relative_name("other/f.bin", "a/b"), "other/f.bin");
     }
 }

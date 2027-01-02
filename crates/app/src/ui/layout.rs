@@ -48,6 +48,7 @@ pub fn Shell() -> Element {
                 Link { class: nav_cls(Route::Projects {}), to: Route::Projects {}, "{t(lang, \"项目与配额\", \"Projects & RBAC\")}" }
                 Link { class: nav_cls(Route::Tokens {}), to: Route::Tokens {}, "{t(lang, \"访问令牌\", \"Access Tokens\")}" }
                 Link { class: nav_cls(Route::Account {}), to: Route::Account {}, "{t(lang, \"账号管理\", \"Accounts\")}" }
+                Link { class: nav_cls(Route::Profile {}), to: Route::Profile {}, "{t(lang, \"个人中心\", \"My Profile\")}" }
                 Link { class: nav_cls(Route::Audit {}), to: Route::Audit {}, "{t(lang, \"审计日志\", \"Audit Logs\")}" }
 
                 div { class: "sidebar-footer",

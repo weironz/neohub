@@ -6,10 +6,12 @@ pub mod governance;
 pub mod i18n;
 pub mod layout;
 pub mod login;
+pub mod profile;
 pub mod repo_detail;
 pub mod repos;
 pub mod sync_jobs;
 pub mod upstreams;
+pub mod use_model;
 
 use crate::rpc::{fetch_auth_session, AuthSessionDto};
 use dioxus::prelude::*;
@@ -46,6 +48,8 @@ pub enum Route {
     Audit {},
     #[route("/-/account")]
     Account {},
+    #[route("/-/profile")]
+    Profile {},
 }
 
 const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='sans-serif' font-weight='bold' fill='white'%3EN%3C/text%3E%3C/svg%3E";
@@ -199,6 +203,11 @@ fn Audit() -> Element {
 #[component]
 fn Account() -> Element {
     rsx! { account::AccountPage {} }
+}
+
+#[component]
+fn Profile() -> Element {
+    rsx! { profile::ProfilePage {} }
 }
 
 const APP_CSS: &str = r#"
@@ -566,4 +575,89 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
   .page-title { font-size: 1.3rem; }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* === M5 UI: use-model drawer + file-tree breadcrumbs + job detail === */
+
+/* --- use-model drawer --- */
+.drawer-backdrop {
+  position: fixed; inset: 0; z-index: 80;
+  background: rgba(0, 0, 0, 0.45); border: none; cursor: default; padding: 0;
+}
+.drawer-panel {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  z-index: 90; width: calc(100vw - 32px); max-width: 640px; max-height: 80vh;
+  overflow-y: auto; padding: 18px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: 0 16px 48px rgba(15, 23, 42, 0.24);
+}
+.drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px;
+}
+.drawer-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 12px; }
+.snippet-block { margin-bottom: 12px; }
+.snippet-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 4px;
+}
+.snippet-title { font-weight: 600; font-size: 0.85rem; color: var(--heading); }
+.snippet-code {
+  margin: 0; padding: 10px; overflow-x: auto;
+  background: var(--surface-2); border-radius: 8px;
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.82rem;
+  white-space: pre;
+}
+:root[data-theme="dark"] .drawer-panel {
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .drawer-panel {
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+  }
+}
+
+/* --- repo file-tree breadcrumbs --- */
+.crumb-bar {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 8px; flex-wrap: wrap;
+}
+.crumbs { display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.crumb-btn {
+  border: none; background: transparent; cursor: pointer;
+  color: var(--accent-2); padding: 2px 4px; border-radius: 6px;
+  font-size: 0.8rem; font-weight: 600;
+}
+.crumb-btn:hover { background: var(--surface-2); }
+.crumb-sep { color: var(--muted); font-size: 0.8rem; }
+.crumb-spacer { flex: 1; }
+.dir-btn {
+  border: none; background: transparent; cursor: pointer;
+  color: var(--accent-2); font-weight: 600; padding: 0; font-size: inherit;
+}
+.dir-btn:hover { text-decoration: underline; }
+
+/* --- sync job detail row --- */
+.detail-row > td { background: var(--surface-2); }
+.detail-cell { padding: 12px 14px; }
+.detail-section-title {
+  font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--muted); margin: 10px 0 4px;
+}
+.detail-section-title:first-child { margin-top: 0; }
+.detail-grid { display: grid; grid-template-columns: max-content 1fr auto; gap: 4px 12px; }
+.detail-grid-meta { grid-template-columns: max-content 1fr; }
+.detail-label { color: var(--muted); font-size: 12px; }
+.detail-value { font-size: 12px; color: var(--heading); }
+.detail-rel { color: var(--muted); text-align: right; font-size: 12px; }
+.detail-full {
+  font-family: var(--font-mono, ui-monospace, monospace); word-break: break-all;
+  white-space: pre-wrap; max-height: 160px; overflow: auto;
+  background: var(--surface); padding: 8px; border-radius: var(--radius);
+}
+.detail-events { display: grid; gap: 4px; }
+.detail-event {
+  display: grid; grid-template-columns: 90px 1fr 40px 90px 70px auto;
+  gap: 8px; font-size: 12px; align-items: center;
+}
+.detail-event-ts { color: var(--muted); }
 "#;

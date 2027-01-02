@@ -1,10 +1,15 @@
 use super::i18n::{t, use_lang};
+use super::timer_sleep;
 use crate::rpc::{
     create_project_rpc, create_token_rpc, fetch_audit_events, fetch_projects, fetch_tokens,
     revoke_token_rpc, CreateProjectInput, CreateTokenInput,
 };
 use dioxus::prelude::*;
-use neohub_types::format_bytes;
+use neohub_types::{
+    format_bytes, CreateRobotAccountResponse, IssueTokenRequest, RobotAccountSummary, TokenScopes,
+};
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[component]
 pub fn ProjectsPage() -> Element {
@@ -294,6 +299,8 @@ pub fn TokensPage() -> Element {
                 }
             }
         }
+
+        RobotAccountsSection {}
     }
 }
 
@@ -373,5 +380,389 @@ pub fn AuditPage() -> Element {
                 }
             }
         }
+    }
+}
+
+// ── Robot Accounts (CI / automation machine identities) ──
+//
+// The governance page authenticates with the signed session cookie, so robot
+// management talks to the admin REST endpoints (`/api/v1/admin/robots*`)
+// directly via `dioxus_fullstack::reqwest` instead of the rpc.rs server fns.
+// On the server (SSR) render pass the fetch is skipped (`cfg!(target_arch =
+// "wasm32")` guard): the skeleton renders and the client hydrates + fetches.
+
+/// Parse the project-permission spec used by the token forms:
+/// `ns1:read,write;ns2:read` -> BTreeMap. Mirrors rpc.rs `create_token_rpc`.
+fn parse_projects_spec(spec: &str) -> BTreeMap<String, Vec<String>> {
+    let mut projects = BTreeMap::new();
+    for part in spec.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((ns, perms_s)) = trimmed.split_once(':') {
+            let perms: Vec<String> = perms_s
+                .split(',')
+                .map(|p| p.trim().to_ascii_lowercase())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if !ns.trim().is_empty() && !perms.is_empty() {
+                projects.insert(ns.trim().to_string(), perms);
+            }
+        }
+    }
+    projects
+}
+
+async fn robots_rest<T: serde::de::DeserializeOwned>(
+    req: dioxus_fullstack::reqwest::RequestBuilder,
+) -> Result<T, String> {
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {text}"));
+    }
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+async fn rest_no_content(req: dioxus_fullstack::reqwest::RequestBuilder) -> Result<bool, String> {
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {text}"));
+    }
+    Ok(status == StatusCode::OK)
+}
+
+#[component]
+pub fn RobotAccountsSection() -> Element {
+    let lang = use_lang();
+    let mut robots: Signal<Option<Result<Vec<RobotAccountSummary>, String>>> = use_signal(|| None);
+    let mut refresh = use_signal(|| 0u32);
+    let mut name = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut public_read = use_signal(|| true);
+    let mut projects_spec = use_signal(String::new);
+    let mut submitting = use_signal(|| false);
+    let mut issued_secret = use_signal(String::new);
+    let mut status_msg = use_signal(String::new);
+    let mut status_is_err = use_signal(|| false);
+    let mut confirm_delete = use_signal(|| Option::<String>::None);
+
+    // Client-only load: on the server render pass this spawns a no-op so SSR
+    // HTML shows the loading skeleton; the client fetches after hydration.
+    use_effect(move || {
+        let _ = refresh();
+        spawn(async move {
+            if !cfg!(target_arch = "wasm32") {
+                return;
+            }
+            let client = dioxus_fullstack::reqwest::Client::new();
+            let res: Result<Vec<RobotAccountSummary>, String> =
+                robots_rest(client.get("/api/v1/admin/robots")).await;
+            robots.set(Some(res));
+        });
+    });
+
+    // A pending delete confirmation is invalidated by any list refresh.
+    use_effect(move || {
+        let _ = refresh();
+        confirm_delete.set(None);
+    });
+
+    // Long helper copy kept out of the rsx formatted segment (parser-safe).
+    let robot_sub: String = t(
+        lang,
+        "面向 CI/自动化的机器身份：无密码登录，仅通过 nh_r_* 作用域令牌访问；项目权限格式 ns:read,write，分号分隔多个项目。",
+        "Machine identities for CI/automation: no password login, scoped nh_r_* tokens only; project perms use ns:read,write, semicolon-separated.",
+    )
+    .to_string();
+
+    rsx! {
+        div { class: "card", style: "margin-bottom: 16px;",
+            h3 { style: "margin-top:0;", "{t(lang, \"机器人账号\", \"Robot Accounts\")}" }
+            p { class: "kpi-meta", style: "margin:0 0 12px;", "{robot_sub}" }
+            div { class: "row", style: "flex-wrap: wrap; gap: 10px;",
+                input {
+                    class: "input",
+                    "aria-label": t(lang, "机器人名称", "Robot name"),
+                    placeholder: t(lang, "名称（如 ci-deploy-bot）", "Name (e.g. ci-deploy-bot)"),
+                    value: "{name}",
+                    oninput: move |e| name.set(e.value()),
+                }
+                input {
+                    class: "input",
+                    style: "width: 220px;",
+                    "aria-label": t(lang, "描述", "Description"),
+                    placeholder: t(lang, "描述（可选）", "Description (opt)"),
+                    value: "{description}",
+                    oninput: move |e| description.set(e.value()),
+                }
+                input {
+                    class: "input",
+                    style: "width: 260px;",
+                    "aria-label": t(lang, "项目权限", "Project permissions"),
+                    placeholder: t(lang, "项目权限（如 tenant-acme:read,write）", "Projects (e.g. tenant-acme:read,write)"),
+                    value: "{projects_spec}",
+                    oninput: move |e| projects_spec.set(e.value()),
+                }
+                label { class: "row", style: "gap: 6px; font-size: 13px;",
+                    input {
+                        r#type: "checkbox",
+                        checked: public_read(),
+                        onchange: move |e| public_read.set(e.checked()),
+                    }
+                    "{t(lang, \"公开代理只读\", \"Public Read\")}"
+                }
+                button {
+                    class: "btn btn-primary",
+                    disabled: name().trim().is_empty() || submitting(),
+                    onclick: move |_| {
+                        let n = name().trim().to_string();
+                        if n.is_empty() || submitting() {
+                            return;
+                        }
+                        submitting.set(true);
+                        let desc = description().trim().to_string();
+                        let pr = public_read();
+                        let spec = projects_spec();
+                        spawn(async move {
+                            let scopes = TokenScopes {
+                                is_admin: false,
+                                public_proxy_read: pr,
+                                global: vec![],
+                                projects: parse_projects_spec(&spec),
+                            };
+                            let client = dioxus_fullstack::reqwest::Client::new();
+                            let body = serde_json::json!({
+                                "name": n,
+                                "description": if desc.is_empty() { None } else { Some(desc) },
+                                "scopes": scopes,
+                            });
+                            let res: Result<CreateRobotAccountResponse, String> =
+                                robots_rest(client.post("/api/v1/admin/robots").json(&body)).await;
+                            match res {
+                                Ok(resp) => {
+                                    if let Some(tok) = resp.token {
+                                        issued_secret.set(tok.token);
+                                    }
+                                    status_is_err.set(false);
+                                    status_msg.set(format!(
+                                        "{}: '{}' ({})",
+                                        t(lang, "已创建机器人", "Created robot"),
+                                        resp.robot.name,
+                                        t(lang, "明文令牌仅展示一次，请立即复制保存", "copy secret now — shown once")
+                                    ));
+                                    name.set(String::new());
+                                    description.set(String::new());
+                                    projects_spec.set(String::new());
+                                    refresh += 1;
+                                }
+                                Err(e) => {
+                                    status_is_err.set(true);
+                                    status_msg.set(format!("{}: {e}", t(lang, "错误", "Error")));
+                                }
+                            }
+                            submitting.set(false);
+                        });
+                    },
+                    if submitting() {
+                        "{t(lang, \"创建中...\", \"Creating...\")}"
+                    } else {
+                        "{t(lang, \"创建机器人\", \"Create Robot\")}"
+                    }
+                }
+            }
+            if !issued_secret().is_empty() {
+                div {
+                    class: "card mono",
+                    role: "status",
+                    style: "margin-top: 12px; background: var(--accent-bg); border: 1px solid var(--accent); padding: 10px; word-break: break-all; color: var(--heading);",
+                    "{issued_secret}"
+                }
+            }
+            if !status_msg().is_empty() {
+                div {
+                    class: if status_is_err() { "badge badge-err" } else { "kpi-meta" },
+                    role: "status",
+                    style: "margin-top: 8px;",
+                    "{status_msg}"
+                }
+            }
+        }
+
+        div { class: "card",
+            match &*robots.read_unchecked() {
+                None => rsx! {
+                    div { class: "skeleton",
+                        div { class: "skeleton-line", style: "width: 45%;" }
+                        div { class: "skeleton-line", style: "width: 60%;" }
+                        div { class: "skeleton-line", style: "width: 35%;" }
+                    }
+                },
+                Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "kpi-meta", "{t(lang, \"暂无机器人账号。\", \"No robot accounts yet.\")}" }
+                },
+                Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap",
+                    table {
+                        thead {
+                            tr {
+                                th { "{t(lang, \"名称\", \"Name\")}" }
+                                th { "{t(lang, \"描述\", \"Description\")}" }
+                                th { "{t(lang, \"创建时间\", \"Created\")}" }
+                                th { "{t(lang, \"令牌数\", \"Tokens\")}" }
+                                th { "{t(lang, \"操作\", \"Actions\")}" }
+                            }
+                        }
+                        tbody {
+                            for r in list.iter() {
+                                {
+                                    let rid = r.id.to_string();
+                                    let rname = r.name.clone();
+                                    let rid_issue = rid.clone();
+                                    let rid_del = rid.clone();
+                                    let created = r.created_at.format("%Y-%m-%d %H:%M:%S").to_string();
+                                    rsx! {
+                                        tr {
+                                            td { class: "mono", "{r.name}" }
+                                            td { "{r.description.as_deref().unwrap_or(\"-\")}" }
+                                            td { class: "mono", "{created}" }
+                                            td { "{r.token_count}" }
+                                            td { class: "row", style: "gap: 6px;",
+                                                button {
+                                                    class: "btn btn-sm",
+                                                    onclick: move |_| {
+                                                        let id = rid_issue.clone();
+                                                        let tok_name = format!("{}-tok", rname.clone());
+                                                        spawn(async move {
+                                                            let client = dioxus_fullstack::reqwest::Client::new();
+                                                            let body = serde_json::json!(IssueTokenRequest {
+                                                                name: tok_name,
+                                                                ttl_seconds: None,
+                                                                scopes: TokenScopes {
+                                                                    is_admin: false,
+                                                                    public_proxy_read: true,
+                                                                    global: vec![],
+                                                                    projects: BTreeMap::new(),
+                                                                },
+                                                                user_id: None,
+                                                            });
+                                                            let res: Result<neohub_types::IssueTokenResponse, String> =
+                                                                robots_rest(
+                                                                    client.post(format!("/api/v1/admin/robots/{id}/tokens")).json(&body),
+                                                                )
+                                                                .await;
+                                                            match res {
+                                                                Ok(tok) => {
+                                                                    issued_secret.set(tok.token);
+                                                                    status_is_err.set(false);
+                                                                    status_msg.set(format!(
+                                                                        "{}: '{}' ({})",
+                                                                        t(lang, "已签发令牌", "Issued"),
+                                                                        tok.name,
+                                                                        t(lang, "明文仅展示一次，请立即复制保存", "copy secret now — shown once")
+                                                                    ));
+                                                                }
+                                                                Err(e) => {
+                                                                    status_is_err.set(true);
+                                                                    status_msg.set(format!("{}: {e}", t(lang, "错误", "Error")));
+                                                                }
+                                                            }
+                                                            refresh += 1;
+                                                        });
+                                                    },
+                                                    "{t(lang, \"签发令牌\", \"Issue Token\")}"
+                                                }
+                                                if confirm_delete() == Some(rid.clone()) {
+                                                    button {
+                                                        class: "btn btn-sm btn-danger",
+                                                        onclick: move |_| {
+                                                            confirm_delete.set(None);
+                                                            let id = rid_del.clone();
+                                                            spawn(async move {
+                                                                let client = dioxus_fullstack::reqwest::Client::new();
+                                                                match rest_no_content(client.delete(format!("/api/v1/admin/robots/{id}"))).await {
+                                                                    Ok(true) => {
+                                                                        status_is_err.set(false);
+                                                                        status_msg.set(t(lang, "机器人已删除（其令牌已级联吊销）", "Robot deleted (its tokens were revoked).").to_string());
+                                                                    }
+                                                                    Ok(false) => {
+                                                                        status_is_err.set(true);
+                                                                        status_msg.set(t(lang, "机器人不存在", "Robot not found.").to_string());
+                                                                    }
+                                                                    Err(e) => {
+                                                                        status_is_err.set(true);
+                                                                        status_msg.set(format!("{}: {e}", t(lang, "错误", "Error")));
+                                                                    }
+                                                                }
+                                                                refresh += 1;
+                                                            });
+                                                        },
+                                                        "{t(lang, \"确认删除?\", \"Confirm delete?\")}"
+                                                    }
+                                                } else {
+                                                    button {
+                                                        class: "btn btn-sm btn-danger",
+                                                        onclick: move |_| {
+                                                            confirm_delete.set(Some(rid.clone()));
+                                                            let mut cc = confirm_delete;
+                                                            let id = rid.clone();
+                                                            spawn(async move {
+                                                                timer_sleep(Duration::from_secs(4)).await;
+                                                                if cc() == Some(id) {
+                                                                    cc.set(None);
+                                                                }
+                                                            });
+                                                        },
+                                                        "{t(lang, \"删除\", \"Delete\")}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_projects_spec_handles_empty_and_noise() {
+        assert!(parse_projects_spec("").is_empty());
+        assert!(parse_projects_spec("  ;  ").is_empty());
+        assert!(parse_projects_spec("no-colon-here").is_empty());
+    }
+
+    #[test]
+    fn parse_projects_spec_parses_ns_and_perms() {
+        let m = parse_projects_spec(" tenant-acme:Read,write ; team-b:admin ");
+        assert_eq!(
+            m.get("tenant-acme").map(|v| v.as_slice()),
+            Some(&["read".to_string(), "write".to_string()][..])
+        );
+        assert_eq!(
+            m.get("team-b").map(|v| v.as_slice()),
+            Some(&["admin".to_string()][..])
+        );
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn parse_projects_spec_drops_empty_names_or_perms() {
+        assert!(parse_projects_spec("ns:").is_empty());
+        assert!(parse_projects_spec(":read").is_empty());
     }
 }

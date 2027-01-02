@@ -9,9 +9,10 @@ use neohub_hf_api::auth::{self, AuthContext};
 use neohub_hf_api::{hf_error_response, HfAppState};
 use neohub_storage::run_gc_cycle;
 use neohub_types::{
-    BlobState, CacheStatus, CreateProjectRequest, CreateSyncJobRequest, CreateSyncJobResponse,
-    DashboardStatsDto, IssueTokenRequest, IssueTokenResponse, NeoHubError, RepoKind, RepoStatusDto,
-    SyncJobPayload, UpsertUpstreamRequest,
+    BlobState, CacheStatus, CreateProjectRequest, CreateRobotAccountRequest,
+    CreateRobotAccountResponse, CreateSyncJobRequest, CreateSyncJobResponse, DashboardStatsDto,
+    IssueTokenRequest, IssueTokenResponse, NeoHubError, RepoKind, RepoStatusDto,
+    RobotAccountSummary, SyncJobPayload, TokenScopes, UpsertUpstreamRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -75,6 +76,19 @@ pub fn admin_router(state: HfAppState) -> Router {
             post(handle_probe_upstream),
         )
         .route("/api/v1/admin/audit", get(handle_list_audit))
+        .route(
+            "/api/v1/admin/robots",
+            get(handle_list_robots).post(handle_create_robot),
+        )
+        .route("/api/v1/admin/robots/{id}", delete(handle_delete_robot))
+        .route(
+            "/api/v1/admin/robots/{id}/tokens",
+            post(handle_issue_robot_token),
+        )
+        .route(
+            "/api/v1/admin/robots/{id}/tokens/{token_id}",
+            delete(handle_revoke_robot_token),
+        )
         .with_state(state)
 }
 
@@ -928,5 +942,623 @@ async fn handle_delete_user(
     match crate::web_auth::delete_managed_user(&state, actor, id).await {
         Ok(username) => Json(json!({ "deleted": true, "username": username })).into_response(),
         Err(msg) => hf_error_response(NeoHubError::BadRequest(msg)),
+    }
+}
+
+// ── Robot Accounts (CI / automation machine identities) ──
+
+/// Admin identity for robot endpoints. Unlike `require_admin` (bearer token
+/// only), this also accepts the signed UI session cookie: the governance page
+/// authenticates via cookie and has no bearer token to present.
+pub(crate) struct RobotAdminActor {
+    actor_user_id: Option<Uuid>,
+    actor_token_prefix: Option<String>,
+    client_ip: Option<String>,
+    username: String,
+}
+
+impl RobotAdminActor {
+    fn from_auth_ctx(a: &AuthContext) -> Self {
+        Self {
+            actor_user_id: a.actor_user_id(),
+            actor_token_prefix: a.token_prefix.clone(),
+            client_ip: a.client_ip.clone(),
+            username: a.actor_username().unwrap_or("admin").to_string(),
+        }
+    }
+}
+
+/// Require an admin principal: admin-scoped bearer token (parity with the
+/// other `/api/v1/admin/*` endpoints) or an admin session cookie (UI).
+async fn require_robot_admin(
+    state: &HfAppState,
+    headers: &HeaderMap,
+) -> Result<RobotAdminActor, Response> {
+    if let Ok(auth_ctx) = auth::extract_auth(state, headers).await {
+        if auth_ctx.is_authenticated() && auth_ctx.is_sys_admin() {
+            return Ok(RobotAdminActor::from_auth_ctx(&auth_ctx));
+        }
+    }
+    if let Some(sess) = crate::web_auth::verify_session_from_headers(state, headers) {
+        if sess.is_admin {
+            let actor_user_id = match state.db.auth().get_user_by_username(&sess.username).await {
+                Ok(Some(u)) => Some(u.id),
+                _ => None,
+            };
+            return Ok(RobotAdminActor {
+                actor_user_id,
+                actor_token_prefix: None,
+                client_ip: None,
+                username: sess.username,
+            });
+        }
+    }
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            client_ip: None,
+            action: "auth.denied".to_string(),
+            status_code: 401,
+            detail: json!({ "reason": "robot endpoint requires admin token or admin session" }),
+            ..Default::default()
+        })
+        .await;
+    Err(hf_error_response(NeoHubError::Unauthorized(
+        "admin authentication required".into(),
+    )))
+}
+
+/// Robots must never carry admin-scoped tokens: a robot token with
+/// `scopes.is_admin` would grant UI login (token mode) and full admin REST.
+fn sanitize_robot_scopes(scopes: &mut TokenScopes) -> Result<(), Response> {
+    if scopes.is_admin {
+        return Err(hf_error_response(NeoHubError::BadRequest(
+            "robot tokens cannot be admin-scoped".into(),
+        )));
+    }
+    scopes.is_admin = false;
+    Ok(())
+}
+
+async fn handle_list_robots(State(state): State<HfAppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_robot_admin(&state, &headers).await {
+        return r;
+    }
+    let robots = match state.db.auth().list_robots().await {
+        Ok(list) => list,
+        Err(e) => return hf_error_response(e),
+    };
+    let mut out = Vec::with_capacity(robots.len());
+    for robot in robots {
+        out.push(robot_summary(&state, robot).await);
+    }
+    Json(out).into_response()
+}
+
+async fn handle_create_robot(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateRobotAccountRequest>,
+) -> Response {
+    let admin = match require_robot_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 64 {
+        return hf_error_response(NeoHubError::BadRequest(
+            "robot name must be 1-64 characters".into(),
+        ));
+    }
+    // Duplicate username check: the users table enforces UNIQUE(username), but
+    // surfacing a 400 beats surfacing a raw DB constraint error.
+    if let Ok(Some(_existing)) = state.db.auth().get_user_by_username(name).await {
+        return hf_error_response(NeoHubError::BadRequest(format!(
+            "username '{name}' already exists"
+        )));
+    }
+    let description = req
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let robot = match state.db.auth().create_robot(name, description).await {
+        Ok(u) => u,
+        Err(e) => return hf_error_response(e),
+    };
+
+    let mut issued = None;
+    if let Some(mut scopes) = req.scopes {
+        if let Err(r) = sanitize_robot_scopes(&mut scopes) {
+            // Roll the robot row back manually: keep state consistent.
+            let _ = state.db.auth().delete_robot(robot.id).await;
+            return r;
+        }
+        let token_name = req
+            .token_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        let expires_at = req
+            .ttl_seconds
+            .filter(|&s| s > 0)
+            .map(|s| Utc::now() + chrono::Duration::seconds(s));
+        match issue_robot_token_inner(&state, &admin, robot.id, token_name, scopes, expires_at)
+            .await
+        {
+            Ok(resp) => issued = Some(resp),
+            Err(e) => {
+                let _ = state.db.auth().delete_robot(robot.id).await;
+                return hf_error_response(e);
+            }
+        }
+    }
+
+    let summary = robot_summary(&state, robot).await;
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            actor_user_id: admin.actor_user_id,
+            actor_token_prefix: admin.actor_token_prefix.clone(),
+            client_ip: admin.client_ip.clone(),
+            action: "robot.create".to_string(),
+            status_code: 201,
+            detail: json!({ "name": name, "issued_token": issued.is_some(), "actor": admin.username }),
+            ..Default::default()
+        })
+        .await;
+    (
+        StatusCode::CREATED,
+        Json(CreateRobotAccountResponse {
+            robot: summary,
+            token: issued,
+        }),
+    )
+        .into_response()
+}
+
+async fn handle_delete_robot(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+) -> Response {
+    let admin = match require_robot_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid robot uuid".into()));
+    };
+    let robot = match state.db.auth().get_user_by_id(id).await {
+        Ok(Some(u)) if u.is_robot => u,
+        Ok(_) => return hf_error_response(NeoHubError::NotFound(format!("robot {id} not found"))),
+        Err(e) => return hf_error_response(e),
+    };
+    match state.db.auth().delete_robot(id).await {
+        Ok(deleted) => {
+            if deleted {
+                let _ = state
+                    .db
+                    .audit()
+                    .record(NewAuditEvent {
+                        actor_user_id: admin.actor_user_id,
+                        actor_token_prefix: admin.actor_token_prefix.clone(),
+                        client_ip: admin.client_ip.clone(),
+                        action: "robot.delete".to_string(),
+                        status_code: 200,
+                        detail: json!({ "name": robot.username, "robot_id": id.to_string() }),
+                        ..Default::default()
+                    })
+                    .await;
+            }
+            Json(json!({ "deleted": deleted, "username": robot.username })).into_response()
+        }
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_issue_robot_token(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id_s): Path<String>,
+    Json(mut req): Json<IssueTokenRequest>,
+) -> Response {
+    let admin = match require_robot_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id_s) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid robot uuid".into()));
+    };
+    let robot = match state.db.auth().get_user_by_id(id).await {
+        Ok(Some(u)) if u.is_robot => u,
+        Ok(_) => return hf_error_response(NeoHubError::NotFound(format!("robot {id} not found"))),
+        Err(e) => return hf_error_response(e),
+    };
+    // The robot identity is taken from the path; ignore any client-provided user_id.
+    req.user_id = None;
+    if let Err(r) = sanitize_robot_scopes(&mut req.scopes) {
+        return r;
+    }
+    let expires_at = req
+        .ttl_seconds
+        .filter(|&s| s > 0)
+        .map(|s| Utc::now() + chrono::Duration::seconds(s));
+    match issue_robot_token_inner(
+        &state,
+        &admin,
+        robot.id,
+        req.name.trim(),
+        req.scopes,
+        expires_at,
+    )
+    .await
+    {
+        Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_revoke_robot_token(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path((id_s, token_id_s)): Path<(String, String)>,
+) -> Response {
+    let admin = match require_robot_admin(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (Ok(id), Ok(token_id)) = (Uuid::parse_str(&id_s), Uuid::parse_str(&token_id_s)) else {
+        return hf_error_response(NeoHubError::BadRequest("invalid uuid".into()));
+    };
+    let robot = match state.db.auth().get_user_by_id(id).await {
+        Ok(Some(u)) if u.is_robot => u,
+        Ok(_) => return hf_error_response(NeoHubError::NotFound(format!("robot {id} not found"))),
+        Err(e) => return hf_error_response(e),
+    };
+    let rec = match state.db.auth().get_token_by_id(token_id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return hf_error_response(NeoHubError::NotFound(format!("token {token_id} not found")))
+        }
+        Err(e) => return hf_error_response(e),
+    };
+    if rec.user_id != Some(robot.id) {
+        return hf_error_response(NeoHubError::BadRequest(
+            "token does not belong to this robot".into(),
+        ));
+    }
+    match state.db.auth().delete_token(token_id).await {
+        Ok(revoked) => {
+            if revoked {
+                let _ = state
+                    .db
+                    .audit()
+                    .record(NewAuditEvent {
+                        actor_user_id: admin.actor_user_id,
+                        actor_token_prefix: admin.actor_token_prefix.clone(),
+                        client_ip: admin.client_ip.clone(),
+                        action: "robot.token.revoke".to_string(),
+                        status_code: 200,
+                        detail: json!({
+                            "robot": robot.username,
+                            "token_id": token_id.to_string(),
+                            "token_prefix": rec.token_prefix
+                        }),
+                        ..Default::default()
+                    })
+                    .await;
+            }
+            Json(json!({ "revoked": revoked })).into_response()
+        }
+        Err(e) => hf_error_response(e),
+    }
+}
+
+/// Shared token issuance path for robots (`nh_r_` prefix marks robot tokens).
+async fn issue_robot_token_inner(
+    state: &HfAppState,
+    admin: &RobotAdminActor,
+    robot_id: Uuid,
+    token_name: &str,
+    scopes: TokenScopes,
+    expires_at: Option<chrono::DateTime<Utc>>,
+) -> neohub_types::Result<IssueTokenResponse> {
+    let (plaintext, prefix, sha256) = auth::generate_token("r");
+    let rec = state
+        .db
+        .auth()
+        .create_token(
+            Some(robot_id),
+            token_name,
+            &prefix,
+            &sha256,
+            &scopes,
+            expires_at,
+        )
+        .await?;
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            actor_user_id: admin.actor_user_id,
+            actor_token_prefix: admin.actor_token_prefix.clone(),
+            client_ip: admin.client_ip.clone(),
+            action: "robot.token.issue".to_string(),
+            status_code: 201,
+            detail: json!({ "robot_id": robot_id.to_string(), "issued_prefix": prefix }),
+            ..Default::default()
+        })
+        .await;
+    Ok(IssueTokenResponse {
+        id: rec.id,
+        name: rec.name,
+        token_prefix: rec.token_prefix,
+        token: plaintext,
+        expires_at: rec.expires_at,
+        created_at: rec.created_at,
+    })
+}
+
+async fn robot_summary(state: &HfAppState, robot: neohub_types::User) -> RobotAccountSummary {
+    let token_count = state
+        .db
+        .auth()
+        .count_tokens_for_user(robot.id)
+        .await
+        .unwrap_or(0);
+    RobotAccountSummary {
+        id: robot.id,
+        name: robot.username,
+        description: robot.description,
+        is_robot: robot.is_robot,
+        created_at: robot.created_at,
+        token_count,
+    }
+}
+
+// Regression tests: robot create -> list -> token issue -> delete (cascade).
+#[cfg(test)]
+mod robot_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use neohub_db::{AccessTracker, Database};
+    use neohub_hf_api::auth::hash_password;
+    use neohub_storage::CasStore;
+    use neohub_types::NeoHubConfig;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    async fn test_state() -> (HfAppState, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = NeoHubConfig::default();
+        cfg.auth.admin_token = Some("nh_admin_secret_test".into());
+        cfg.database.url = format!("sqlite://{}/meta.db?mode=rwc", tmp.path().display());
+        cfg.storage.backend = "fs".into();
+        cfg.storage.fs_root = tmp.path().join("cas").display().to_string();
+
+        let db = Database::connect_and_migrate(&cfg.database.url, 4, 2)
+            .await
+            .expect("db");
+        let cas = CasStore::from_config(&cfg.storage).expect("cas");
+        let tracker = AccessTracker::spawn(db.clone(), Duration::from_secs(60));
+        let state = HfAppState::new(Arc::new(cfg), db, cas, tracker);
+
+        let admin_hash = hash_password("correct-horse").expect("hash");
+        state
+            .db
+            .auth()
+            .create_user("admin", None, &admin_hash, true)
+            .await
+            .expect("create admin");
+
+        (state, tmp)
+    }
+
+    async fn send(
+        state: &HfAppState,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        send_raw(state, method, path, body, true).await
+    }
+
+    async fn send_unauth(
+        state: &HfAppState,
+        method: &str,
+        path: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        send_raw(state, method, path, None, false).await
+    }
+
+    async fn send_raw(
+        state: &HfAppState,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        with_admin_token: bool,
+    ) -> (StatusCode, serde_json::Value) {
+        let app = admin_router(state.clone());
+        let mut builder = Request::builder().method(method).uri(path);
+        if with_admin_token {
+            builder = builder.header("authorization", "Bearer nh_admin_secret_test");
+        }
+        let req = match body {
+            Some(b) => {
+                builder = builder.header("content-type", "application/json");
+                builder
+                    .body(Body::from(b.to_string()))
+                    .expect("request body")
+            }
+            None => builder.body(Body::empty()).expect("request body"),
+        };
+        let resp = app.oneshot(req).await.expect("response");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .expect("body bytes");
+        let json = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, json)
+    }
+
+    fn admin_scopes() -> serde_json::Value {
+        serde_json::json!({ "public_proxy_read": true })
+    }
+
+    #[tokio::test]
+    async fn robot_endpoint_requires_admin() {
+        let (state, _tmp) = test_state().await;
+        let (status, _) = send_unauth(&state, "GET", "/api/v1/admin/robots").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn robot_lifecycle_create_list_issue_delete_cascade() {
+        let (state, _tmp) = test_state().await;
+
+        // 1. Create robot with an initial scoped token
+        let (status, created) = send(
+            &state,
+            "POST",
+            "/api/v1/admin/robots",
+            Some(serde_json::json!({
+                "name": "ci-bot",
+                "description": "CI deploy bot",
+                "scopes": admin_scopes()
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "create: {created}");
+        let robot = &created["robot"];
+        assert_eq!(robot["name"], "ci-bot");
+        assert_eq!(robot["is_robot"], true);
+        assert_eq!(robot["token_count"], 1);
+        let robot_id = robot["id"].as_str().expect("robot id").to_string();
+        let token = created["token"]["token"].as_str().expect("plaintext");
+        assert!(token.starts_with("nh_r_"), "robot token prefix: {token}");
+        assert_eq!(created["token"]["name"], "ci-bot");
+
+        // 2. List robots
+        let (status, list) = send(&state, "GET", "/api/v1/admin/robots", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let arr = list.as_array().expect("robot list");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["name"], "ci-bot");
+        assert_eq!(arr[0]["description"], "CI deploy bot");
+        assert_eq!(arr[0]["token_count"], 1);
+
+        // 3. Issue a second token
+        let (status, issued) = send(
+            &state,
+            "POST",
+            &format!("/api/v1/admin/robots/{robot_id}/tokens"),
+            Some(serde_json::json!({ "name": "ci-bot-second" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "issue: {issued}");
+        assert!(issued["token"].as_str().unwrap().starts_with("nh_r_"));
+        let token2_id = issued["id"].as_str().expect("token id").to_string();
+
+        // 4. Admin-scoped robot tokens are rejected
+        let (status, _) = send(
+            &state,
+            "POST",
+            &format!("/api/v1/admin/robots/{robot_id}/tokens"),
+            Some(serde_json::json!({ "name": "bad", "scopes": { "is_admin": true } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // 5. Revoke the second token
+        let (status, revoked) = send(
+            &state,
+            "DELETE",
+            &format!("/api/v1/admin/robots/{robot_id}/tokens/{token2_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "revoke: {revoked}");
+        assert_eq!(revoked["revoked"], true);
+
+        // 6. Tokens from another owner cannot be revoked via robot endpoint
+        let (_, stray) = send(
+            &state,
+            "POST",
+            "/api/v1/admin/tokens",
+            Some(serde_json::json!({ "name": "stray", "scopes": {} })),
+        )
+        .await;
+        let stray_id = stray["id"].as_str().expect("stray token id").to_string();
+        let (status, _) = send(
+            &state,
+            "DELETE",
+            &format!("/api/v1/admin/robots/{robot_id}/tokens/{stray_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // 7. Delete robot -> cascade removes its tokens
+        let (status, deleted) = send(
+            &state,
+            "DELETE",
+            &format!("/api/v1/admin/robots/{robot_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "delete: {deleted}");
+        assert_eq!(deleted["deleted"], true);
+
+        let (_, list) = send(&state, "GET", "/api/v1/admin/robots", None).await;
+        assert_eq!(list.as_array().expect("empty list").len(), 0);
+        let tokens = state.db.auth().list_tokens().await.expect("list tokens");
+        // Only the unrelated human token survives the cascade.
+        assert_eq!(tokens.len(), 1, "robot tokens must cascade-delete");
+    }
+
+    #[tokio::test]
+    async fn robot_password_hash_never_matches_and_login_rejected() {
+        let (state, _tmp) = test_state().await;
+        state
+            .db
+            .auth()
+            .create_robot("svc-bot", None)
+            .await
+            .expect("create robot");
+
+        // web_auth password login requires is_sys_admin -> robots cannot log in
+        let res =
+            crate::web_auth::authenticate_login(&state, "password", "svc-bot", "anything", "")
+                .await;
+        assert!(res.is_err(), "robots must not be able to password-login");
+
+        // Direct password check also fails against the sentinel hash
+        let user = state
+            .db
+            .auth()
+            .get_user_by_username("svc-bot")
+            .await
+            .expect("robot")
+            .expect("exists");
+        assert!(user.is_robot);
+        assert!(!user.is_sys_admin);
+        assert!(!neohub_hf_api::auth::verify_password(
+            "",
+            &user.password_hash
+        ));
+        assert!(!neohub_hf_api::auth::verify_password(
+            "anything",
+            &user.password_hash
+        ));
     }
 }

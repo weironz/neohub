@@ -91,6 +91,47 @@ pub struct IssueTokenResponse {
     pub created_at: DateTime<Utc>,
 }
 
+// ── Robot Accounts (CI / automation machine identities) ──
+
+/// A robot is a `users` row with `is_robot = 1`; it authenticates exclusively
+/// via scoped access tokens (`nh_r_*`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RobotAccountSummary {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_robot: bool,
+    pub created_at: DateTime<Utc>,
+    pub token_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRobotAccountRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// When present, an initial scoped token is issued atomically with the
+    /// robot account and returned once in the response (plaintext shown once).
+    #[serde(default)]
+    pub scopes: Option<TokenScopes>,
+    /// Name for the initial token; defaults to the robot's name.
+    #[serde(default)]
+    pub token_name: Option<String>,
+    /// TTL for the initial token in seconds (omit = non-expiring).
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRobotAccountResponse {
+    pub robot: RobotAccountSummary,
+    /// Plaintext of the optionally issued initial token — shown exactly once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<IssueTokenResponse>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardStatsDto {
     pub site_id: String,

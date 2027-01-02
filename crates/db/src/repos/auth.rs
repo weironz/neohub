@@ -22,9 +22,9 @@ impl<'a> AuthStore<'a> {
             DbPool::Postgres(pg) => {
                 let row = sqlx::query(
                     r#"
-                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at)
-                    VALUES ($1, $2, $3, $4, $5, TRUE, $6, $6)
-                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at)
+                    VALUES ($1, $2, $3, $4, $5, TRUE, FALSE, NULL, $6, $6)
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
                     "#,
                 )
                 .bind(id)
@@ -41,9 +41,9 @@ impl<'a> AuthStore<'a> {
             DbPool::Sqlite(sq) => {
                 let row = sqlx::query(
                     r#"
-                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)
-                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, 1, 0, NULL, ?6, ?6)
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
                     "#,
                 )
                 .bind(id.to_string())
@@ -64,7 +64,7 @@ impl<'a> AuthStore<'a> {
         match self.0 {
             DbPool::Postgres(pg) => {
                 let row = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users WHERE username = $1",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE username = $1",
                 )
                 .bind(username)
                 .fetch_optional(pg)
@@ -74,7 +74,7 @@ impl<'a> AuthStore<'a> {
             }
             DbPool::Sqlite(sq) => {
                 let row = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users WHERE username = ?1",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE username = ?1",
                 )
                 .bind(username)
                 .fetch_optional(&sq.reader)
@@ -89,7 +89,7 @@ impl<'a> AuthStore<'a> {
         match self.0 {
             DbPool::Postgres(pg) => {
                 let row = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users WHERE id = $1",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE id = $1",
                 )
                 .bind(id)
                 .fetch_optional(pg)
@@ -99,7 +99,7 @@ impl<'a> AuthStore<'a> {
             }
             DbPool::Sqlite(sq) => {
                 let row = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users WHERE id = ?1",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE id = ?1",
                 )
                 .bind(id.to_string())
                 .fetch_optional(&sq.reader)
@@ -114,7 +114,7 @@ impl<'a> AuthStore<'a> {
         match self.0 {
             DbPool::Postgres(pg) => {
                 let rows = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users ORDER BY username ASC",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users ORDER BY username ASC",
                 )
                 .fetch_all(pg)
                 .await
@@ -123,7 +123,7 @@ impl<'a> AuthStore<'a> {
             }
             DbPool::Sqlite(sq) => {
                 let rows = sqlx::query(
-                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at FROM users ORDER BY username ASC",
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users ORDER BY username ASC",
                 )
                 .fetch_all(&sq.reader)
                 .await
@@ -175,7 +175,7 @@ impl<'a> AuthStore<'a> {
                     UPDATE users
                     SET email = $1, is_sys_admin = $2, is_active = $3, updated_at = $4
                     WHERE id = $5
-                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
                     "#,
                 )
                 .bind(email)
@@ -194,7 +194,7 @@ impl<'a> AuthStore<'a> {
                     UPDATE users
                     SET email = ?1, is_sys_admin = ?2, is_active = ?3, updated_at = ?4
                     WHERE id = ?5
-                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, created_at, updated_at
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
                     "#,
                 )
                 .bind(email)
@@ -226,6 +226,136 @@ impl<'a> AuthStore<'a> {
                 .rows_affected(),
         };
         Ok(affected > 0)
+    }
+
+    /// Create a robot account (CI / automation machine identity).
+    ///
+    /// Robots live in the `users` table with `is_robot = 1` and authenticate
+    /// exclusively via scoped access tokens. The password hash is filled with
+    /// a random, never-matching sentinel value so password login is impossible
+    /// even before any web_auth-level guard runs.
+    pub async fn create_robot(&self, username: &str, description: Option<&str>) -> Result<User> {
+        let id = new_uuid_v7();
+        let now = Utc::now();
+        let now_s = format_ts_utc(now);
+        // Not a valid Argon2 PHC string: `verify_password` always rejects it.
+        let disabled_hash = format!("!disabled-robot-{}", Uuid::now_v7().simple());
+
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let row = sqlx::query(
+                    r#"
+                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at)
+                    VALUES ($1, $2, NULL, $3, FALSE, TRUE, TRUE, $4, $5, $5)
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
+                    "#,
+                )
+                .bind(id)
+                .bind(username)
+                .bind(disabled_hash)
+                .bind(description)
+                .bind(now)
+                .fetch_one(pg)
+                .await
+                .map_err(db_err)?;
+                Ok(map_pg_user(&row))
+            }
+            DbPool::Sqlite(sq) => {
+                let row = sqlx::query(
+                    r#"
+                    INSERT INTO users (id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at)
+                    VALUES (?1, ?2, NULL, ?3, 0, 1, 1, ?4, ?5, ?5)
+                    RETURNING id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at
+                    "#,
+                )
+                .bind(id.to_string())
+                .bind(username)
+                .bind(disabled_hash)
+                .bind(description)
+                .bind(&now_s)
+                .fetch_one(&sq.writer)
+                .await
+                .map_err(db_err)?;
+                map_sqlite_user(&row)
+            }
+        }
+    }
+
+    /// List all robot accounts (`is_robot = 1`), newest first.
+    pub async fn list_robots(&self) -> Result<Vec<User>> {
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let rows = sqlx::query(
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE is_robot = TRUE ORDER BY created_at DESC",
+                )
+                .fetch_all(pg)
+                .await
+                .map_err(db_err)?;
+                Ok(rows.iter().map(map_pg_user).collect())
+            }
+            DbPool::Sqlite(sq) => {
+                let rows = sqlx::query(
+                    "SELECT id, username, email, password_hash, is_sys_admin, is_active, is_robot, description, created_at, updated_at FROM users WHERE is_robot = 1 ORDER BY created_at DESC",
+                )
+                .fetch_all(&sq.reader)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_sqlite_user).collect()
+            }
+        }
+    }
+
+    /// Delete a robot account. Its access tokens are removed automatically by
+    /// the `ON DELETE CASCADE` foreign key on `access_tokens.user_id`.
+    pub async fn delete_robot(&self, id: Uuid) -> Result<bool> {
+        self.delete_user(id).await
+    }
+
+    /// Count active access tokens belonging to a user (robot token badge).
+    pub async fn count_tokens_for_user(&self, user_id: Uuid) -> Result<u64> {
+        let n: i64 = match self.0 {
+            DbPool::Postgres(pg) => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM access_tokens WHERE user_id = $1")
+                    .bind(user_id)
+                    .fetch_one(pg)
+                    .await
+                    .map_err(db_err)?
+            }
+            DbPool::Sqlite(sq) => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM access_tokens WHERE user_id = ?1")
+                    .bind(user_id.to_string())
+                    .fetch_one(&sq.reader)
+                    .await
+                    .map_err(db_err)?
+            }
+        };
+        Ok(n.max(0) as u64)
+    }
+
+    /// Fetch a single access token by id (robot token ownership checks).
+    pub async fn get_token_by_id(&self, id: Uuid) -> Result<Option<AccessTokenRecord>> {
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let row = sqlx::query(
+                    "SELECT id, user_id, name, token_prefix, token_sha256, scopes, expires_at, last_used_at, created_at FROM access_tokens WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_optional(pg)
+                .await
+                .map_err(db_err)?;
+                Ok(row.as_ref().map(map_pg_token))
+            }
+            DbPool::Sqlite(sq) => {
+                let row = sqlx::query(
+                    "SELECT id, user_id, name, token_prefix, token_sha256, scopes, expires_at, last_used_at, created_at FROM access_tokens WHERE id = ?1",
+                )
+                .bind(id.to_string())
+                .fetch_optional(&sq.reader)
+                .await
+                .map_err(db_err)?;
+                row.as_ref().map(map_sqlite_token).transpose()
+            }
+        }
     }
 
     pub async fn create_token(
@@ -361,6 +491,33 @@ impl<'a> AuthStore<'a> {
         }
     }
 
+    /// List access tokens belonging to a single user, newest first
+    /// (self-service "my tokens" view).
+    pub async fn list_tokens_for_user(&self, user_id: Uuid) -> Result<Vec<AccessTokenRecord>> {
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let rows = sqlx::query(
+                    "SELECT id, user_id, name, token_prefix, token_sha256, scopes, expires_at, last_used_at, created_at FROM access_tokens WHERE user_id = $1 ORDER BY created_at DESC",
+                )
+                .bind(user_id)
+                .fetch_all(pg)
+                .await
+                .map_err(db_err)?;
+                Ok(rows.iter().map(map_pg_token).collect())
+            }
+            DbPool::Sqlite(sq) => {
+                let rows = sqlx::query(
+                    "SELECT id, user_id, name, token_prefix, token_sha256, scopes, expires_at, last_used_at, created_at FROM access_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
+                )
+                .bind(user_id.to_string())
+                .fetch_all(&sq.reader)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_sqlite_token).collect()
+            }
+        }
+    }
+
     pub async fn delete_token(&self, id: Uuid) -> Result<bool> {
         let affected = match self.0 {
             DbPool::Postgres(pg) => sqlx::query("DELETE FROM access_tokens WHERE id = $1")
@@ -388,6 +545,8 @@ fn map_pg_user(row: &sqlx::postgres::PgRow) -> User {
         password_hash: row.get("password_hash"),
         is_sys_admin: row.get("is_sys_admin"),
         is_active: row.get("is_active"),
+        is_robot: row.get("is_robot"),
+        description: row.get("description"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     }
@@ -397,6 +556,7 @@ fn map_sqlite_user(row: &sqlx::sqlite::SqliteRow) -> Result<User> {
     let id_s: String = row.get("id");
     let is_admin: i64 = row.get("is_sys_admin");
     let is_active: i64 = row.get("is_active");
+    let is_robot: i64 = row.get("is_robot");
     let created_s: String = row.get("created_at");
     let updated_s: String = row.get("updated_at");
     Ok(User {
@@ -406,6 +566,8 @@ fn map_sqlite_user(row: &sqlx::sqlite::SqliteRow) -> Result<User> {
         password_hash: row.get("password_hash"),
         is_sys_admin: is_admin != 0,
         is_active: is_active != 0,
+        is_robot: is_robot != 0,
+        description: row.get("description"),
         created_at: parse_ts(&created_s)?,
         updated_at: parse_ts(&updated_s)?,
     })

@@ -525,6 +525,14 @@ pub struct User {
     pub password_hash: String,
     pub is_sys_admin: bool,
     pub is_active: bool,
+    /// Machine identity flag: users with `is_robot = true` are CI/automation
+    /// identities; they cannot log in (no usable password hash) and are
+    /// managed via scoped access tokens only.
+    #[serde(default)]
+    pub is_robot: bool,
+    /// Free-form label describing the account's purpose (robots only; NULL for humans).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

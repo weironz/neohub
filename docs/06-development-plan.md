@@ -163,15 +163,15 @@ flowchart LR
 
 #### 下一轮 UI 迭代（优先）
 
-- [ ] **「使用此模型」命令引导 Drawer**：模型详情页一键弹出按推理引擎（transformers / vLLM / SGLang）生成的可复制片段——`export HF_ENDPOINT=<本站>`、`hf download <ns/repo>`、`docker run vllm/vllm-openai --env HF_ENDPOINT=... --model <ns/repo>`、OpenAI 兼容推理测试请求。片段用纯函数拼装（endpoint / ns / repo 为参数），配 `#[cfg(test)]` 快照测试；入口放模型详情页 KPI 区（按钮「使用此模型 / Use this model」）。
+- [x] **「使用此模型」命令引导 Drawer**：模型详情页一键弹出按推理引擎（transformers / vLLM / SGLang）生成的可复制片段——`export HF_ENDPOINT=<本站>`、`hf download <ns/repo>`、`docker run vllm/vllm-openai --env HF_ENDPOINT=... --model <ns/repo>`、OpenAI 兼容推理测试请求。片段用纯函数拼装（endpoint / ns / repo 为参数），配 `#[cfg(test)]` 快照测试；入口放模型详情页 KPI 区（按钮「使用此模型 / Use this model」）。
 
 #### 按节奏排期的 backlog（借鉴点，暂不承诺排期）
 
-- [ ] **Git / Git LFS / SSH 协议访问仓库**（clone/pull/tag/push 模型仓库 + SSH key 管理）；
-- [ ] **Robot accounts**（面向 CI/自动化的机器账号，与用户身份解耦）；
-- [ ] **终端用户自助 Profile 中心**（个人 access token / SSH keys 自助管理，弱化管理员依赖）；
-- [ ] **复制策略执行历史视图**（每次 sync/replication 执行独立详情页：分片清单、耗时、失败重试记录）；
-- [ ] **按 ref 的 commit / 文件树浏览器**（仓库感更强的版本浏览）。
+- [ ] **Git / Git LFS / SSH 协议访问仓库**（clone/pull/tag/push 模型仓库 + SSH key 管理）——缓议：需要 gitoxide 级协议实现与独立设计（pkt-line 协商 / packfile 生成 / LFS pointer 映射），HF 兼容 HTTP 数据面（resolve + LFS）已完整覆盖 `hf` CLI 与 vLLM/SGLang 客户端路径；启动前需先出设计文档。
+- [x] **Robot accounts**（面向 CI/自动化的机器账号，与用户身份解耦）：`users.is_robot` 迁移（0002 双方言）+ `/api/v1/admin/robots` REST + 治理页管理板块；robot token 强制 `nh_r_` 前缀、禁止 admin scope、无法密码登录；
+- [x] **终端用户自助 Profile 中心**（个人 access token 自助管理，弱化管理员依赖）：`/-/profile` 页 + `/api/ui/my/*` current-user 作用域 server fn（我的令牌 CRUD + 最近活动；SSH keys 随 Git 访问缓议）；
+- [x] **同步任务执行历史视图**：任务行内详情面板（时间线/相对时长/进度 GiB/payload 参数/关联审计事件懒加载）；
+- [x] **文件树目录导航**：仓库详情页目录式浏览（面包屑/子目录进入/rev 短 sha/搜索自动切平铺模式）。
 
 ---
 
