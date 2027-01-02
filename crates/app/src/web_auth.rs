@@ -3,70 +3,19 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use chrono::Utc;
-use hmac::{Hmac, Mac};
 use neohub_db::repos::audit::NewAuditEvent;
 use neohub_hf_api::auth::{extract_auth, hash_password, verify_password};
 use neohub_hf_api::HfAppState;
 use neohub_types::User;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-type HmacSha256 = Hmac<Sha256>;
-
-pub const SESSION_COOKIE_NAME: &str = "neohub_session";
-pub const SESSION_TTL_SECS: i64 = 86_400;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionIdentity {
-    pub username: String,
-    pub is_admin: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct SessionPayload {
-    u: String,
-    a: bool,
-    exp: i64,
-}
-
-fn derive_signing_key(state: &HfAppState) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"neohub-web-session-v1:");
-    hasher.update(state.config.auth.hmac_secret.as_bytes());
-    hasher.update(b":");
-    hasher.update(
-        state
-            .config
-            .auth
-            .admin_token
-            .as_deref()
-            .unwrap_or("")
-            .as_bytes(),
-    );
-    hasher.finalize().into()
-}
-
-fn sign_token_with_exp(state: &HfAppState, username: &str, is_admin: bool, exp: i64) -> String {
-    let payload = SessionPayload {
-        u: username.to_string(),
-        a: is_admin,
-        exp,
-    };
-    let payload_json = serde_json::to_vec(&payload).expect("serialize session payload");
-    let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_json);
-
-    let key = derive_signing_key(state);
-    let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC accepts 32-byte key");
-    mac.update(payload_b64.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-
-    format!("{payload_b64}.{sig_b64}")
-}
+pub use neohub_hf_api::session::{SessionIdentity, SESSION_COOKIE_NAME};
+use neohub_hf_api::session::{
+    clear_session_cookie as hf_clear_session_cookie,
+    sign_session_cookie as hf_sign_session_cookie,
+    verify_session_from_headers as hf_verify_session_from_headers,
+};
 
 pub fn sign_session_cookie(
     state: &HfAppState,
@@ -74,17 +23,11 @@ pub fn sign_session_cookie(
     is_admin: bool,
     secure: bool,
 ) -> String {
-    let exp = Utc::now().timestamp() + SESSION_TTL_SECS;
-    let token = sign_token_with_exp(state, username, is_admin, exp);
-    let secure_attr = if secure { "; Secure" } else { "" };
-    format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}{secure_attr}"
-    )
+    hf_sign_session_cookie(state, username, is_admin, secure)
 }
 
 pub fn clear_session_cookie(secure: bool) -> String {
-    let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
+    hf_clear_session_cookie(secure)
 }
 
 pub fn is_https_request(headers: &HeaderMap) -> bool {
@@ -96,52 +39,11 @@ pub fn is_https_request(headers: &HeaderMap) -> bool {
         .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
 }
 
-fn extract_cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    for raw in headers.get_all(header::COOKIE) {
-        let Ok(cookie_hdr) = raw.to_str() else {
-            continue;
-        };
-        for pair in cookie_hdr.split(';') {
-            let trimmed = pair.trim();
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == name {
-                    let val = v.trim();
-                    if !val.is_empty() {
-                        return Some(val);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 pub fn verify_session_from_headers(
     state: &HfAppState,
     headers: &HeaderMap,
 ) -> Option<SessionIdentity> {
-    let raw = extract_cookie_value(headers, SESSION_COOKIE_NAME)?;
-    let (payload_b64, sig_b64) = raw.split_once('.')?;
-    let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
-
-    let key = derive_signing_key(state);
-    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
-    mac.update(payload_b64.as_bytes());
-    mac.verify_slice(&sig_bytes).ok()?;
-
-    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
-    let payload: SessionPayload = serde_json::from_slice(&payload_bytes).ok()?;
-
-    // Session identity is valid for any authenticated user; callers that
-    // require admin privilege check `is_admin` themselves (or use admin_router).
-    if payload.exp <= Utc::now().timestamp() {
-        return None;
-    }
-
-    Some(SessionIdentity {
-        username: payload.u,
-        is_admin: payload.a,
-    })
+    hf_verify_session_from_headers(state, headers)
 }
 
 pub async fn verify_session_or_admin(
@@ -566,6 +468,8 @@ pub async fn delete_managed_user(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use neohub_hf_api::session::sign_session_token_with_exp as sign_token_with_exp;
     use axum::body::Body;
     use axum::routing::get;
     use axum::Router;

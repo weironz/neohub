@@ -37,6 +37,7 @@ use crate::api_auth::require_admin_or_session;
 const POLICY_JOB_PRIORITY: i32 = 50;
 /// Maximum number of local repositories scanned when a policy matches by filter.
 const REPO_SCAN_LIMIT: i64 = 500;
+const REMOTE_CATALOG_LIMIT: usize = 1000;
 
 pub(crate) fn routes() -> Router<HfAppState> {
     Router::new()
@@ -570,6 +571,9 @@ fn enqueue_job_payload(
     kind: RepoKind,
     source_upstream: Option<String>,
     target_upstream: Option<String>,
+    target_project: &str,
+    bandwidth_kbps: i64,
+    is_overwrite: bool,
 ) -> SyncJobPayload {
     SyncJobPayload {
         namespace: Some(project.to_string()),
@@ -578,21 +582,25 @@ fn enqueue_job_payload(
         source_upstream,
         target_upstream,
         pin: false,
+        target_project: (!target_project.is_empty()).then(|| target_project.to_string()),
+        bandwidth_kbps: Some(bandwidth_kbps),
+        is_overwrite: Some(is_overwrite),
         ..Default::default()
     }
 }
 
-fn append_unenforced_notices(policy: &SyncPolicy, notes: &mut Vec<String>) {
-    if policy.bandwidth_kbps != -1 {
+fn append_policy_behavior_notes(policy: &SyncPolicy, notes: &mut Vec<String>) {
+    if policy.bandwidth_kbps > 0 {
         notes.push(format!(
-            "bandwidth limit {} Kbps is stored but not enforced by the sync worker",
+            "Bandwidth limit {} Kbps is enforced by the sync worker.",
             policy.bandwidth_kbps
         ));
     }
     if policy.is_overwrite {
+        notes.push("Overwrite enabled: existing destination revisions will be updated.".into());
+    } else {
         notes.push(
-            "is_overwrite is stored but the sync worker does not implement overwrite control"
-                .to_string(),
+            "Overwrite disabled: existing destination revisions will be skipped.".to_string(),
         );
     }
 }
@@ -626,13 +634,17 @@ fn filter_repositories<'a>(
 /// Execute a policy once: enqueue the matching replicate jobs and return
 /// `(job ids, human readable message)`.
 ///
-/// Known executor limitations (reflected truthfully in the returned message):
-/// - Remote catalogs cannot be listed. For `pull`, an exact `ns/repo` resource
-///   name enqueues one job directly; otherwise local repositories matching the
-///   type + glob filter are enumerated.
-/// - `replicate_pull` / `replicate_push` keep the resource/local namespace as
-///   the destination project name (no rename-on-pull/push).
-/// - `bandwidth_kbps` and `is_overwrite` are persisted only.
+/// Execution semantics:
+/// - `pull` exact `ns/repo` enqueues one job; glob or `None` queries the remote
+///   registry catalog (`/api/{models|datasets}`) and filters by `resource_name`.
+///   If remote catalog listing fails entirely, falls back to matching local
+///   repositories and says so in the message.
+/// - `push` enumerates matching local repositories and pushes them to the target
+///   registry (push always sources from local storage).
+/// - `target_project_name` sets the local destination project on pull and the
+///   remote destination organization on push.
+/// - `bandwidth_kbps` (when > 0) and `is_overwrite` are passed into each job
+///   payload and enforced by `run_replicate_pull` / `run_replicate_push`.
 pub(crate) async fn execute_policy(
     state: &HfAppState,
     policy: &SyncPolicy,
@@ -682,57 +694,123 @@ pub(crate) async fn execute_policy(
                     kind,
                     Some(upstream.name.clone()),
                     None,
+                    target_project,
+                    policy.bandwidth_kbps,
+                    policy.is_overwrite,
                 );
                 let job_id = enqueue_replicate(state, JobType::ReplicatePull, None, &payload).await?;
                 jobs.push(job_id);
                 notes.push(format!(
-                    "Enqueued replicate_pull job for {ns}/{repo} ({}) from registry '{}'.",
+                    "Enqueued replicate_pull job for {ns}/{repo} -> {target_project}/{repo} ({}) from registry '{}'.",
                     kind.as_db_str(),
                     upstream.name
                 ));
-                if target_project != ns {
-                    notes.push(format!(
-                        "warning: target project '{target_project}' differs from resource namespace '{ns}'; replicate_pull creates the local repository under '{ns}' because rename-on-pull is not supported by the worker."
-                    ));
-                }
             } else {
-                let repos = state.db.repos().list(None, None, REPO_SCAN_LIMIT).await?;
-                let matched = filter_repositories(&repos, &kinds, resource_name);
-                let mut mismatch = false;
-                for repo in &matched {
-                    if repo.project_name != target_project {
-                        mismatch = true;
+                // Enumerate remote catalog for non-exact resource filters.
+                let mut remote_targets: Vec<(String, String, RepoKind)> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                let mut remote_errors: Vec<String> = Vec::new();
+                for kind in &kinds {
+                    match state
+                        .upstream
+                        .list_repos(&upstream, *kind, None, REMOTE_CATALOG_LIMIT)
+                        .await
+                    {
+                        Ok((ids, truncated)) => {
+                            if truncated {
+                                notes.push(format!(
+                                    "Remote {} catalog exceeded {REMOTE_CATALOG_LIMIT} entries; matched the first {REMOTE_CATALOG_LIMIT}.",
+                                    kind.as_db_str()
+                                ));
+                            }
+                            for full_id in ids {
+                                if let Some((ns, repo)) = full_id.split_once('/') {
+                                    if !ns.is_empty()
+                                        && !repo.is_empty()
+                                        && resource_matches(resource_name, ns, repo)
+                                        && seen.insert((*kind, ns.to_string(), repo.to_string()))
+                                    {
+                                        remote_targets.push((
+                                            ns.to_string(),
+                                            repo.to_string(),
+                                            *kind,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            remote_errors.push(format!("{}: {e}", kind.as_db_str()));
+                        }
                     }
-                    let payload = enqueue_job_payload(
-                        &repo.project_name,
-                        &repo.name,
-                        repo.repo_type,
-                        Some(upstream.name.clone()),
-                        None,
-                    );
-                    let job_id = enqueue_replicate(
-                        state,
-                        JobType::ReplicatePull,
-                        Some(repo.id),
-                        &payload,
-                    )
-                    .await?;
-                    jobs.push(job_id);
                 }
-                if matched.is_empty() {
-                    notes.push(format!(
-                        "No local repositories matched the resource filter for registry '{}'. Remote catalog discovery is not available: use an exact namespace/repo resource name, or ensure matching local repositories exist.",
-                        upstream.name
-                    ));
-                } else {
-                    notes.push(format!(
-                        "Enqueued {} replicate_pull job(s) from registry '{}' by enumerating local repositories matching the filter (remote catalog discovery is not available).",
-                        matched.len(),
-                        upstream.name
-                    ));
-                    if mismatch {
+
+                if remote_errors.is_empty() {
+                    for (ns, repo, kind) in &remote_targets {
+                        let payload = enqueue_job_payload(
+                            ns,
+                            repo,
+                            *kind,
+                            Some(upstream.name.clone()),
+                            None,
+                            target_project,
+                            policy.bandwidth_kbps,
+                            policy.is_overwrite,
+                        );
+                        let job_id =
+                            enqueue_replicate(state, JobType::ReplicatePull, None, &payload)
+                                .await?;
+                        jobs.push(job_id);
+                    }
+                    if remote_targets.is_empty() {
                         notes.push(format!(
-                            "warning: target project '{target_project}' differs from some matched local projects; replicate_pull keeps each repository's namespace as the local project name (rename-on-pull is not supported by the worker)."
+                            "No remote repositories in registry '{}' matched the resource filter; nothing to pull.",
+                            upstream.name
+                        ));
+                    } else {
+                        notes.push(format!(
+                            "Enqueued {} replicate_pull job(s) into project '{target_project}' from remote catalog of registry '{}'.",
+                            jobs.len(),
+                            upstream.name
+                        ));
+                    }
+                } else {
+                    // Remote catalog unreachable/unsupported: fall back to local matches.
+                    notes.push(format!(
+                        "warning: remote catalog listing failed ({}); fell back to enumerating local repositories.",
+                        remote_errors.join("; ")
+                    ));
+                    let repos = state.db.repos().list(None, None, REPO_SCAN_LIMIT).await?;
+                    let matched = filter_repositories(&repos, &kinds, resource_name);
+                    for repo in &matched {
+                        let payload = enqueue_job_payload(
+                            &repo.project_name,
+                            &repo.name,
+                            repo.repo_type,
+                            Some(upstream.name.clone()),
+                            None,
+                            target_project,
+                            policy.bandwidth_kbps,
+                            policy.is_overwrite,
+                        );
+                        let job_id = enqueue_replicate(
+                            state,
+                            JobType::ReplicatePull,
+                            Some(repo.id),
+                            &payload,
+                        )
+                        .await?;
+                        jobs.push(job_id);
+                    }
+                    if matched.is_empty() {
+                        notes.push(format!(
+                            "No local repositories matched the resource filter for registry '{}'.",
+                            upstream.name
+                        ));
+                    } else {
+                        notes.push(format!(
+                            "Enqueued {} fallback replicate_pull job(s).",
+                            matched.len()
                         ));
                     }
                 }
@@ -761,17 +839,16 @@ pub(crate) async fn execute_policy(
 
             let repos = state.db.repos().list(None, None, REPO_SCAN_LIMIT).await?;
             let matched = filter_repositories(&repos, &kinds, resource_name);
-            let mut mismatch = false;
             for repo in &matched {
-                if repo.project_name != target_project {
-                    mismatch = true;
-                }
                 let payload = enqueue_job_payload(
                     &repo.project_name,
                     &repo.name,
                     repo.repo_type,
                     None,
                     Some(upstream.name.clone()),
+                    target_project,
+                    policy.bandwidth_kbps,
+                    policy.is_overwrite,
                 );
                 let job_id =
                     enqueue_replicate(state, JobType::ReplicatePush, Some(repo.id), &payload)
@@ -785,20 +862,15 @@ pub(crate) async fn execute_policy(
                 ));
             } else {
                 notes.push(format!(
-                    "Enqueued {} replicate_push job(s) to registry '{}'.",
+                    "Enqueued {} replicate_push job(s) to organization '{target_project}' on registry '{}'.",
                     matched.len(),
                     upstream.name
                 ));
-                if mismatch {
-                    notes.push(format!(
-                        "warning: target project '{target_project}' differs from some matched local projects; replicate_push keeps each local namespace as the destination project name (rename-on-push is not supported by the worker)."
-                    ));
-                }
             }
         }
     }
 
-    append_unenforced_notices(policy, &mut notes);
+    append_policy_behavior_notes(policy, &mut notes);
 
     Ok((jobs, notes.join(" ")))
 }
@@ -806,7 +878,6 @@ pub(crate) async fn execute_policy(
 // ─────────────────────────── scheduler ───────────────────────────
 
 /// Run one scheduler pass; returns the number of policies executed.
-#[allow(dead_code)]
 pub(crate) async fn scheduler_tick(state: &HfAppState) -> Result<usize, NeoHubError> {
     let now = Utc::now();
     let policies = state.db.sync_policies().list_scheduled_enabled().await?;
@@ -848,7 +919,6 @@ pub(crate) async fn scheduler_tick(state: &HfAppState) -> Result<usize, NeoHubEr
 ///
 /// Integration: call once from `crates/app/src/server.rs` at startup:
 /// `let _scheduler = crate::sync_policy_api::spawn_scheduler(state.clone());`
-#[allow(dead_code)]
 pub(crate) fn spawn_scheduler(state: HfAppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
@@ -1932,8 +2002,9 @@ mod tests {
         let jobs = run["jobs"].as_array().unwrap();
         assert_eq!(jobs.len(), 1);
         let msg = run["message"].as_str().unwrap();
-        assert!(msg.contains("warning"), "target project mismatch warning: {msg}");
-        assert!(msg.contains("bandwidth"), "bandwidth notice: {msg}");
+        assert!(msg.contains("my-project/demo-r1") || msg.contains("deepseek-ai/demo-r1"), "msg={msg}");
+        assert!(msg.contains("Bandwidth limit 2048 Kbps"), "bandwidth note: {msg}");
+        assert!(msg.contains("Overwrite disabled"), "overwrite note: {msg}");
 
         let db_jobs = state.db.sync_jobs().list(10).await.unwrap();
         assert_eq!(db_jobs.len(), 1);
@@ -1946,6 +2017,9 @@ mod tests {
         assert_eq!(job.payload.repo_type, Some(RepoKind::Model));
         assert_eq!(job.payload.source_upstream.as_deref(), Some("peer-a"));
         assert_eq!(job.payload.target_upstream, None);
+        assert_eq!(job.payload.target_project.as_deref(), Some("my-project"));
+        assert_eq!(job.payload.bandwidth_kbps, Some(2048));
+        assert_eq!(job.payload.is_overwrite, Some(false));
         assert!(!job.payload.pin);
 
         // Policy bookkeeping updated
@@ -2096,9 +2170,8 @@ mod tests {
         assert_eq!(run["status"], "succeeded");
         let msg = run["message"].as_str().unwrap();
         assert!(msg.contains("replicate_push"), "msg={msg}");
-        assert!(msg.contains("warning"), "target project mismatch: {msg}");
-        assert!(msg.contains("is_overwrite"), "overwrite notice: {msg}");
-        assert!(!msg.contains("bandwidth"), "unlimited bandwidth no notice: {msg}");
+        assert!(msg.contains("remote-proj"), "destination org in message: {msg}");
+        assert!(!msg.contains("not supported") && !msg.contains("not enforced"), "msg={msg}");
 
         let db_jobs = state.db.sync_jobs().list(10).await.unwrap();
         assert_eq!(db_jobs.len(), 1);
@@ -2111,6 +2184,7 @@ mod tests {
         assert_eq!(job.payload.repo_type, Some(RepoKind::Dataset));
         assert_eq!(job.payload.target_upstream.as_deref(), Some("peer-b"));
         assert_eq!(job.payload.source_upstream, None);
+        assert_eq!(job.payload.target_project.as_deref(), Some("remote-proj"));
 
         // Change filter so nothing matches -> skipped
         let update_body = serde_json::json!({
@@ -2141,5 +2215,92 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(run["enqueued"], 0);
         assert_eq!(run["status"], "skipped");
+    }
+
+    #[tokio::test]
+    async fn sync_policy_pull_enumerates_remote_catalog_with_glob_filter() {
+        use axum::http::header;
+        use axum::response::IntoResponse as _;
+
+        // Local mock remote registry serving HF-compatible model & dataset lists.
+        async fn models() -> impl IntoResponse {
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"[{"id":"team-a/m1"},{"id":"team-a/m2"},{"id":"other/m3"}]"#,
+            )
+                .into_response()
+        }
+        async fn datasets() -> impl IntoResponse {
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"[{"id":"team-a/d1"}]"#,
+            )
+                .into_response()
+        }
+        let app = axum::Router::new()
+            .route("/api/models", axum::routing::get(models))
+            .route("/api/datasets", axum::routing::get(datasets));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let (state, _tmp) = test_state().await;
+        let reg = state
+            .db
+            .upstreams()
+            .upsert(
+                "mock-remote",
+                UpstreamKind::NeoHub,
+                &format!("http://{addr}"),
+                None,
+                100,
+                true,
+                4,
+            )
+            .await
+            .unwrap();
+
+        let saved = state.db.sync_policies().create(&SyncPolicyInput {
+            name: "remote-pull".into(),
+            description: None,
+            policy_type: SyncPolicyType::Pull,
+            trigger_type: SyncTriggerType::Manual,
+            cron_expr: None,
+            source_registry_id: Some(reg.id),
+            target_project_name: Some("dest-proj".into()),
+            target_registry_id: None,
+            resource_name: Some("team-a/*".into()),
+            resource_types: vec!["model".into(), "dataset".into()],
+            bandwidth_kbps: 512,
+            is_overwrite: true,
+            is_disabled: false,
+        }).await.unwrap();
+
+        let (jobs, msg) = execute_policy(&state, &saved).await.expect("execute_policy");
+        assert_eq!(jobs.len(), 3, "2 models + 1 dataset from team-a: {msg}");
+        assert!(msg.contains("remote catalog"), "msg={msg}");
+        assert!(msg.contains("Bandwidth limit 512 Kbps"), "msg={msg}");
+
+        let db_jobs = state.db.sync_jobs().list(20).await.unwrap();
+        assert_eq!(db_jobs.len(), 3);
+        let mut names: Vec<String> = Vec::new();
+        for j in &db_jobs {
+            assert_eq!(j.payload.target_project.as_deref(), Some("dest-proj"));
+            assert_eq!(j.payload.bandwidth_kbps, Some(512));
+            assert_eq!(j.payload.is_overwrite, Some(true));
+            assert_eq!(j.payload.source_upstream.as_deref(), Some("mock-remote"));
+            names.push(format!(
+                "{}/{}",
+                j.payload.namespace.as_deref().unwrap_or(""),
+                j.payload.repo.as_deref().unwrap_or("")
+            ));
+        }
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["team-a/d1".to_string(), "team-a/m1".to_string(), "team-a/m2".to_string()]
+        );
     }
 }

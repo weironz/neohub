@@ -1,3 +1,4 @@
+use crate::token_crypto::upstream_auth_header_with_key;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -36,37 +37,55 @@ pub struct UpstreamStreamResponse {
 #[derive(Clone)]
 pub struct UpstreamClient {
     http: Client,
+    http_insecure: Client,
+    token_key: [u8; 32],
 }
 
-impl Default for UpstreamClient {
-    fn default() -> Self {
-        Self::new()
-    }
+fn build_http_client(insecure: bool) -> Client {
+    Client::builder()
+        // Disable automatic redirect following so we can:
+        // 1. Capture X-Repo-Commit / X-Linked-Etag / X-Linked-Size on Hop 1
+        // 2. Strip Authorization on ANY cross-origin hop (Xet CAS-Bridge / CloudFront / S3)
+        .redirect(reqwest::redirect::Policy::none())
+        // Force HTTP/1.1 with a multi-connection pool: HTTP/2 multiplexes all
+        // concurrent chunk GETs over one TCP connection to the CDN, which caps
+        // aggregate range throughput to ~20 MB/s even with 8 parallel chunk
+        // workers. HTTP/1.1 opens independent connections and reaches ~80 MB/s.
+        .http1_only()
+        .pool_max_idle_per_host(32)
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .user_agent(concat!("neohub/", env!("CARGO_PKG_VERSION")))
+        .danger_accept_invalid_certs(insecure)
+        .build()
+        .expect("failed to build reqwest client")
 }
 
 impl UpstreamClient {
-    pub fn new() -> Self {
-        let http = Client::builder()
-            // Disable automatic redirect following so we can:
-            // 1. Capture X-Repo-Commit / X-Linked-Etag / X-Linked-Size on Hop 1
-            // 2. Strip Authorization on ANY cross-origin hop (Xet CAS-Bridge / CloudFront / S3)
-            .redirect(reqwest::redirect::Policy::none())
-            // Force HTTP/1.1 with a multi-connection pool: HTTP/2 multiplexes all
-            // concurrent chunk GETs over one TCP connection to the CDN, which caps
-            // aggregate range throughput to ~20 MB/s even with 8 parallel chunk
-            // workers. HTTP/1.1 opens independent connections and reaches ~80 MB/s.
-            .http1_only()
-            .pool_max_idle_per_host(32)
-            .connect_timeout(Duration::from_secs(15))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .user_agent(concat!("neohub/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("failed to build reqwest client");
-        Self { http }
+    pub fn new(token_key: [u8; 32]) -> Self {
+        Self {
+            http: build_http_client(false),
+            http_insecure: build_http_client(true),
+            token_key,
+        }
     }
 
     pub fn http(&self) -> &Client {
         &self.http
+    }
+
+    fn client_for(&self, upstream: &Upstream) -> &Client {
+        if upstream.insecure {
+            &self.http_insecure
+        } else {
+            &self.http
+        }
+    }
+
+    /// Authorization header for a registry: decrypted token as Bearer, or
+    /// Basic when a username is configured.
+    fn auth_header(&self, upstream: &Upstream) -> Result<Option<String>> {
+        upstream_auth_header_with_key(&self.token_key, upstream)
     }
 
     pub fn repo_api_url(
@@ -128,8 +147,8 @@ impl UpstreamClient {
         }
     }
 
-    pub async fn fetch_json(&self, url: &str, auth_token: Option<&str>) -> Result<Value> {
-        Ok(self.fetch_json_page(url, auth_token).await?.0)
+    pub async fn fetch_json(&self, url: &str, auth_header: Option<&str>) -> Result<Value> {
+        Ok(self.fetch_json_page(&self.http, url, auth_header).await?.0)
     }
 
     /// Fetch a JSON document and also return the `Link: <...>; rel="next"` URL, if the
@@ -137,17 +156,16 @@ impl UpstreamClient {
     /// at 50 entries per page and advertises the next cursor through this header).
     async fn fetch_json_page(
         &self,
+        http: &Client,
         url: &str,
-        auth_token: Option<&str>,
+        auth_header: Option<&str>,
     ) -> Result<(Value, Option<String>)> {
-        let mut req = self.http.get(url);
-        if let Some(tok) = auth_token {
-            if !tok.is_empty() {
-                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
-            }
+        let mut req = http.get(url);
+        if let Some(auth) = auth_header {
+            req = req.header(AUTHORIZATION, auth);
         }
         let resp = self
-            .follow_redirects_get(req, url, auth_token, None, false)
+            .follow_redirects_get(http, req, url, auth_header, None, false)
             .await?;
         let status = resp.0.status();
         if status == StatusCode::NOT_FOUND {
@@ -181,8 +199,12 @@ impl UpstreamClient {
             _ => String::new(),
         };
         let url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
-        self.fetch_json(&url, upstream.auth_token_enc.as_deref())
-            .await
+        let http = self.client_for(upstream);
+        let auth = self.auth_header(upstream)?;
+        Ok(self
+            .fetch_json_page(http, &url, auth.as_deref())
+            .await?
+            .0)
     }
 
     pub async fn fetch_tree(
@@ -199,7 +221,9 @@ impl UpstreamClient {
             format!("/tree/{revision}")
         };
         let first_url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
-        let auth_token = upstream.auth_token_enc.as_deref();
+        let http = self.client_for(upstream);
+        let auth = self.auth_header(upstream)?;
+        let auth_header = auth.as_deref();
 
         // Follow `Link: rel="next"` pagination. Hugging Face caps expanded recursive tree
         // responses at 50 entries per page, so reading only the first page silently drops
@@ -208,7 +232,7 @@ impl UpstreamClient {
         let mut next_url = Some(first_url.clone());
         let mut pages = 0usize;
         while let Some(url) = next_url.take() {
-            let (value, next) = self.fetch_json_page(&url, auth_token).await?;
+            let (value, next) = self.fetch_json_page(http, &url, auth_header).await?;
             match value {
                 Value::Array(items) => merged.extend(items),
                 other => {
@@ -252,21 +276,21 @@ impl UpstreamClient {
         is_head: bool,
     ) -> Result<UpstreamStreamResponse> {
         let url = Self::resolve_url(upstream, repo_kind, repo_path, revision, file_path);
-        let auth_token = upstream.auth_token_enc.as_deref();
+        let http = self.client_for(upstream);
+        let auth = self.auth_header(upstream)?;
+        let auth_header = auth.as_deref();
         let method = if is_head { Method::HEAD } else { Method::GET };
 
-        let mut req = self.http.request(method, &url);
-        if let Some(tok) = auth_token {
-            if !tok.is_empty() {
-                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
-            }
+        let mut req = http.request(method, &url);
+        if let Some(auth) = auth_header {
+            req = req.header(AUTHORIZATION, auth);
         }
         if let Some(r) = range_header {
             req = req.header(RANGE, r);
         }
 
         let (resp, mut meta) = self
-            .follow_redirects_get(req, &url, auth_token, range_header, is_head)
+            .follow_redirects_get(http, req, &url, auth_header, range_header, is_head)
             .await?;
 
         let status = resp.status();
@@ -304,11 +328,97 @@ impl UpstreamClient {
         Ok(UpstreamStreamResponse { meta, stream })
     }
 
+    /// List repository ids (`namespace/repo`) published by a remote registry.
+    ///
+    /// Supports Hugging Face–compatible registries (HF Hub + NeoHub peers) via
+    /// `GET /api/{models|datasets}?limit=..&search=..`, following `Link:
+    /// rel="next"` pagination up to `max_items`. returns `(ids, truncated)`.
+    /// ModelScope's catalog API has a different shape and is not supported.
+    pub async fn list_repos(
+        &self,
+        upstream: &Upstream,
+        repo_kind: RepoKind,
+        search: Option<&str>,
+        max_items: usize,
+    ) -> Result<(Vec<String>, bool)> {
+        if upstream.kind == UpstreamKind::ModelScope {
+            return Err(NeoHubError::BadRequest(
+                "remote repository listing is not supported for modelscope registries"
+                    .into(),
+            ));
+        }
+        let http = self.client_for(upstream);
+        let auth = self.auth_header(upstream)?;
+        let auth_header = auth.as_deref();
+
+        let base = upstream.endpoint_url.trim_end_matches('/');
+        let page_limit = max_items.clamp(1, 1000);
+        let mut first_url = format!(
+            "{base}/api/{}?limit={page_limit}",
+            repo_kind.api_segment()
+        );
+        if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            let encoded: String =
+                url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("search", q)
+                    .finish();
+            first_url.push('&');
+            first_url.push_str(&encoded);
+        }
+
+        let mut ids: Vec<String> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut next_url = Some(first_url.clone());
+        let mut pages = 0usize;
+        let mut truncated = false;
+        while let Some(url) = next_url.take() {
+            let (value, next) = self.fetch_json_page(http, &url, auth_header).await?;
+            let items = match value {
+                Value::Array(items) => items,
+                _ => break,
+            };
+            for item in items {
+                let id = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| item.get("model_id").and_then(|v| v.as_str()))
+                    .or_else(|| item.get("path").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(id) = id {
+                    if seen.insert(id.to_string()) {
+                        ids.push(id.to_string());
+                    }
+                }
+                if ids.len() >= max_items {
+                    truncated = true;
+                    break;
+                }
+            }
+            if truncated {
+                break;
+            }
+            pages += 1;
+            if pages >= 20 {
+                if next.is_some() {
+                    truncated = true;
+                }
+                break;
+            }
+            next_url = match next {
+                Some(candidate) if same_origin(&first_url, &candidate) => Some(candidate),
+                _ => None,
+            };
+        }
+        Ok((ids, truncated))
+    }
+
     async fn follow_redirects_get(
         &self,
+        http: &Client,
         initial_req: reqwest::RequestBuilder,
         initial_url: &str,
-        auth_token: Option<&str>,
+        auth_header: Option<&str>,
         range_header: Option<&str>,
         is_head: bool,
     ) -> Result<(Response, ResolvedUpstreamMeta)> {
@@ -352,7 +462,7 @@ impl UpstreamClient {
                 && next_url.port_or_known_default() == origin_port;
 
             if !next_same_origin {
-                if auth_token.is_some() {
+                if auth_header.is_some() {
                     meta.auth_stripped_on_redirect = true;
                 }
                 debug!(from = %current_url, to = %next_url, "cross-origin redirect; stripping Authorization header");
@@ -364,14 +474,12 @@ impl UpstreamClient {
             } else {
                 Method::GET
             };
-            let mut next_req = self.http.request(method, next_url.clone());
+            let mut next_req = http.request(method, next_url.clone());
 
             // CRITICAL: Only attach upstream Authorization header when staying on the original origin!
             if same_origin {
-                if let Some(tok) = auth_token {
-                    if !tok.is_empty() {
-                        next_req = next_req.header(AUTHORIZATION, format!("Bearer {tok}"));
-                    }
+                if let Some(auth) = auth_header {
+                    next_req = next_req.header(AUTHORIZATION, auth);
                 }
             }
             if let Some(r) = range_header {

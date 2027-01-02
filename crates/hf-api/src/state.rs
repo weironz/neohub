@@ -1,7 +1,11 @@
+use crate::token_crypto::{
+    decrypt_upstream_token_with_key, derive_upstream_token_key, encrypt_upstream_token_with_key,
+    upstream_auth_header_with_key,
+};
 use crate::upstream_client::UpstreamClient;
 use neohub_db::{AccessTracker, Database};
 use neohub_storage::{CasStore, InflightRegistry};
-use neohub_types::{NeoHubConfig, NeoHubError, Result};
+use neohub_types::{NeoHubConfig, NeoHubError, Result, Upstream};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -39,12 +43,16 @@ impl HfAppState {
             config.server.site_id.clone(),
         )
         .with_chunk_concurrency(config.storage.upstream_chunk_concurrency);
+        let token_key = derive_upstream_token_key(
+            &config.auth.hmac_secret,
+            config.auth.admin_token.as_deref(),
+        );
         Self {
             config,
             db,
             cas,
             inflight,
-            upstream: UpstreamClient::new(),
+            upstream: UpstreamClient::new(token_key),
             tracker,
             admin_token_sha256: Arc::new(RwLock::new(admin_hash)),
             hit_bytes: Arc::new(AtomicU64::new(0)),
@@ -53,15 +61,42 @@ impl HfAppState {
         }
     }
 
+    /// 256-bit key used to encrypt registry access tokens at rest.
+    pub fn upstream_token_key(&self) -> [u8; 32] {
+        derive_upstream_token_key(
+            &self.config.auth.hmac_secret,
+            self.config.auth.admin_token.as_deref(),
+        )
+    }
+
+    /// Encrypt a registry access token for storage in `upstreams.auth_token_enc`.
+    pub fn encrypt_upstream_token(&self, plaintext: &str) -> Result<String> {
+        encrypt_upstream_token_with_key(&self.upstream_token_key(), plaintext)
+    }
+
+    /// Decrypt a stored registry access token (legacy plaintext passes through).
+    pub fn decrypt_upstream_token(&self, stored: &str) -> Result<String> {
+        decrypt_upstream_token_with_key(&self.upstream_token_key(), stored)
+    }
+
+    /// Build the `Authorization` header value for an upstream registry.
+    pub fn upstream_auth_header(&self, upstream: &Upstream) -> Result<Option<String>> {
+        upstream_auth_header_with_key(&self.upstream_token_key(), upstream)
+    }
+
     pub async fn seed_default_upstreams(&self) -> Result<()> {
         for u in &self.config.upstreams {
+            let encrypted = match u.auth_token.as_deref().filter(|t| !t.is_empty()) {
+                Some(token) => Some(self.encrypt_upstream_token(token)?),
+                None => None,
+            };
             self.db
                 .upstreams()
                 .upsert(
                     &u.name,
                     u.kind,
                     &u.endpoint,
-                    u.auth_token.as_deref(),
+                    encrypted.as_deref(),
                     u.priority,
                     u.enabled,
                     u.concurrency_limit,

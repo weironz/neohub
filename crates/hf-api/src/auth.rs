@@ -169,6 +169,36 @@ async fn record_auth_denied(
 pub async fn extract_auth(state: &HfAppState, headers: &HeaderMap) -> Result<AuthContext> {
     let client_ip = extract_client_ip(headers);
     let Some(token_str) = extract_bearer_or_basic_token(headers) else {
+        // Browser session fallback: signed cookie verified against active DB user.
+        if let Some(sess) =
+            crate::session::verify_session_from_headers(state, headers)
+        {
+            if let Ok(Some(user)) = state
+                .db
+                .auth()
+                .get_user_by_username(&sess.username)
+                .await
+            {
+                if user.is_active {
+                    return Ok(AuthContext {
+                        user: Some(user),
+                        token: None,
+                        is_bootstrap_admin: false,
+                        token_prefix: None,
+                        client_ip,
+                    });
+                }
+            } else if sess.is_admin {
+                // Bootstrap admin token sessions may not have a DB user row.
+                return Ok(AuthContext {
+                    user: None,
+                    token: None,
+                    is_bootstrap_admin: true,
+                    token_prefix: None,
+                    client_ip,
+                });
+            }
+        }
         return Ok(AuthContext {
             client_ip,
             ..Default::default()
@@ -302,6 +332,9 @@ pub async fn authorize_read(
             if tok.scopes.can_read_public() || tok.scopes.can_read_project(ns) {
                 return Ok(());
             }
+        } else if auth.user.is_some() {
+            // Browser session (no personal token): active users may read public repos.
+            return Ok(());
         }
         if let (Some(u), Some(p)) = (&auth.user, &project) {
             if let Some(role) = state.db.projects().get_member_role(p.id, u.id).await? {
@@ -387,6 +420,8 @@ pub async fn can_read_repo(state: &HfAppState, auth: &AuthContext, repo: &Reposi
             if tok.scopes.can_read_public() || tok.scopes.can_read_project(&repo.project_name) {
                 return true;
             }
+        } else if auth.user.is_some() {
+            return true;
         }
     }
     if let Some(tok) = &auth.token {
@@ -634,4 +669,213 @@ pub async fn handle_whoami(State(state): State<HfAppState>, headers: HeaderMap) 
         },
     })
     .into_response()
+}
+
+#[cfg(test)]
+mod session_rbac_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use neohub_db::repos::repositories::NewTreeEntry;
+    use neohub_db::{AccessTracker, Database};
+    use neohub_storage::{write_bytes, CasStore};
+    use neohub_types::{ProjectKind, ProjectRole, RepoKind, SyncMode};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn seed_repo(
+        state: &HfAppState,
+        ns: &str,
+        repo_name: &str,
+        visibility: ProjectVisibility,
+        content: &[u8],
+    ) -> uuid::Uuid {
+        let project = state
+            .db
+            .projects()
+            .create_or_get(ns, ns, visibility, ProjectKind::Hosted, None)
+            .await
+            .unwrap();
+        let is_private = visibility == ProjectVisibility::Private;
+        let repo = state
+            .db
+            .repos()
+            .create_or_get(
+                project.id,
+                repo_name,
+                RepoKind::Model,
+                SyncMode::Hosted,
+                None,
+                None,
+                is_private,
+            )
+            .await
+            .unwrap();
+        let (sha, size) = write_bytes(&state.cas, content).await.unwrap();
+        state.db.blobs().mark_ready(&sha, size as i64, None).await.unwrap();
+        let rev = state
+            .db
+            .repos()
+            .upsert_revision(
+                repo.id,
+                "main",
+                "0123456789abcdef0123456789abcdef01234567",
+                None,
+                Some("init"),
+                Some("tester"),
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .repos()
+            .upsert_tree_entry(
+                rev.id,
+                &NewTreeEntry {
+                    file_path: "config.json".into(),
+                    size_bytes: size as i64,
+                    blob_sha256: sha,
+                    is_lfs: false,
+                    upstream_etag: None,
+                },
+            )
+            .await
+            .unwrap();
+        project.id
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn browser_session_download_and_rbac_on_data_plane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = neohub_types::NeoHubConfig::default();
+        cfg.database.url = format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("session-auth.db").display()
+        );
+        cfg.storage.backend = "fs".into();
+        cfg.storage.fs_root = dir.path().join("cas").display().to_string();
+        cfg.auth.admin_token = Some("nh_admin_session_test".into());
+        cfg.upstreams = vec![];
+
+        let db = Database::connect_and_migrate(&cfg.database.url, 4, 2)
+            .await
+            .unwrap();
+        let cas = CasStore::from_config(&cfg.storage).unwrap();
+        let tracker = AccessTracker::spawn(db.clone(), Duration::from_millis(50));
+        let state = HfAppState::new(Arc::new(cfg), db.clone(), cas, tracker);
+
+        let alice = db
+            .auth()
+            .create_user("alice", None, &hash_password("pw-a").unwrap(), false)
+            .await
+            .unwrap();
+        let _bob = db
+            .auth()
+            .create_user("bob", None, &hash_password("pw-b").unwrap(), false)
+            .await
+            .unwrap();
+
+        let priv_pid = seed_repo(
+            &state,
+            "secret-ns",
+            "priv-model",
+            ProjectVisibility::Private,
+            b"secret-weights",
+        )
+        .await;
+        seed_repo(
+            &state,
+            "pub-ns",
+            "pub-model",
+            ProjectVisibility::Public,
+            b"public-weights",
+        )
+        .await;
+        db.projects()
+            .upsert_member(priv_pid, alice.id, ProjectRole::Viewer)
+            .await
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = crate::router().with_state(state.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        // 1. Anonymous -> 401 on private download
+        let r = client
+            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+        let alice_cookie = crate::session::sign_session_cookie(&state, "alice", false, false)
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let bob_cookie = crate::session::sign_session_cookie(&state, "bob", false, false)
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 2. Alice (member via session cookie, no token) -> 200 and exact body
+        let r = client
+            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .header(header::COOKIE, &alice_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"secret-weights");
+
+        // 3. Bob (non-member session) -> 403 on private download & repo info
+        let r = client
+            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .header(header::COOKIE, &bob_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = client
+            .get(format!("{base}/api/models/secret-ns/priv-model"))
+            .header(header::COOKIE, &bob_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        // 4. Alice on private repo metadata -> 200
+        let r = client
+            .get(format!("{base}/api/models/secret-ns/priv-model"))
+            .header(header::COOKIE, &alice_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // 5. Bob (non-member session) on PUBLIC repo -> 200 (session public-read rule)
+        let r = client
+            .get(format!("{base}/pub-ns/pub-model/resolve/main/config.json"))
+            .header(header::COOKIE, &bob_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"public-weights");
+
+        // 6. Tampered session cookie -> 401 (never trusted)
+        let r = client
+            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .header(header::COOKIE, format!("{alice_cookie}tamper"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
 }

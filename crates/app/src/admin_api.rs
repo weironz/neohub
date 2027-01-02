@@ -348,6 +348,9 @@ async fn handle_create_sync_job(
         source_upstream: req.source_upstream,
         target_upstream: req.target_upstream,
         bundle_path: req.bundle_path,
+        target_project: None,
+        bandwidth_kbps: None,
+        is_overwrite: None,
     };
     match state
         .db
@@ -761,6 +764,13 @@ async fn handle_upsert_upstream(
     if let Err(r) = require_admin(&state, &headers).await {
         return r;
     }
+    let encrypted_token = match req.auth_token.as_deref().filter(|t| !t.is_empty()) {
+        Some(plain) => match state.encrypt_upstream_token(plain) {
+            Ok(ct) => Some(ct),
+            Err(e) => return hf_error_response(e),
+        },
+        None => None,
+    };
     match state
         .db
         .upstreams()
@@ -768,7 +778,7 @@ async fn handle_upsert_upstream(
             &req.name,
             req.kind,
             &req.endpoint_url,
-            req.auth_token.as_deref(),
+            encrypted_token.as_deref(),
             req.priority,
             req.is_enabled,
             req.concurrency_limit,

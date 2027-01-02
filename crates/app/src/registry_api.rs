@@ -9,11 +9,11 @@
 //! - `DELETE /api/v1/admin/registries/{id}`
 //! - `POST   /api/v1/admin/registries/ping` (connection test, never persists)
 //!
-//! Secrets: `upstreams.auth_token_enc` is stored and consumed verbatim by the
-//! data plane (`upstream_client` / `replication` send it as `Bearer <token>`),
-//! so the REST layer passes the raw access key through with the exact same
-//! semantics as `rpc.rs::save_upstream` and `admin_api.rs::handle_upsert_upstream`.
-//! It is never returned by any endpoint — only `has_token: bool` is exposed.
+//! Secrets: `upstreams.auth_token_enc` is stored AES-256-GCM encrypted
+//! (`enc:v1:...`, see `neohub_hf_api::token_crypto`) and transparently decrypted
+//! by the data plane and probes. Legacy plaintext rows still decrypt as-is and
+//! are re-encrypted on next save. Secrets are never returned by any endpoint —
+//! only `has_token: bool` is exposed.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -389,6 +389,13 @@ async fn create_registry(
         Ok(None) => {}
         Err(e) => return hf_error_response(e),
     }
+    let encrypted_token = match v.auth_token_enc.as_deref() {
+        Some(plain) => match state.encrypt_upstream_token(plain) {
+            Ok(ct) => Some(ct),
+            Err(e) => return hf_error_response(e),
+        },
+        None => None,
+    };
     match state
         .db
         .upstreams()
@@ -398,7 +405,7 @@ async fn create_registry(
             &v.endpoint_url,
             v.description.as_deref(),
             v.username.as_deref(),
-            v.auth_token_enc.as_deref(),
+            encrypted_token.as_deref(),
             v.insecure,
             v.priority,
             v.is_enabled,
@@ -445,6 +452,13 @@ async fn update_registry(
             Err(e) => return hf_error_response(e),
         }
     }
+    let encrypted_token = match v.auth_token_enc.as_deref() {
+        Some(plain) => match state.encrypt_upstream_token(plain) {
+            Ok(ct) => Some(ct),
+            Err(e) => return hf_error_response(e),
+        },
+        None => None,
+    };
     match state
         .db
         .upstreams()
@@ -455,7 +469,7 @@ async fn update_registry(
             &v.endpoint_url,
             v.description.as_deref(),
             v.username.as_deref(),
-            v.auth_token_enc.as_deref(),
+            encrypted_token.as_deref(),
             v.insecure,
             v.priority,
             v.is_enabled,
@@ -556,7 +570,14 @@ async fn ping_impl(
     };
     let token: Option<String> = match normalize_secret(req.token.as_deref()) {
         Some(t) => Some(t),
-        None => existing.as_ref().and_then(|u| u.auth_token_enc.clone()),
+        None => match existing.as_ref().and_then(|u| u.auth_token_enc.as_deref()) {
+            Some(stored) => match state.decrypt_upstream_token(stored) {
+                Ok(plain) if !plain.is_empty() => Some(plain),
+                Ok(_) => None,
+                Err(e) => return Err(e),
+            },
+            None => None,
+        },
     };
     let insecure = req
         .insecure
@@ -898,5 +919,72 @@ mod tests {
         assert_eq!(json["healthy"], serde_json::json!(true));
         assert_eq!(json["latency_ms"], serde_json::json!(42));
         assert_eq!(json["message"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn registry_rest_encrypts_token_at_rest_and_preserves_on_update() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use neohub_db::{AccessTracker, Database};
+        use neohub_storage::CasStore;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = neohub_types::NeoHubConfig::default();
+        cfg.auth.admin_token = Some("nh_admin_reg_enc_test".into());
+        cfg.database.url = format!("sqlite://{}/meta.db?mode=rwc", tmp.path().display());
+        cfg.storage.backend = "fs".into();
+        cfg.storage.fs_root = tmp.path().join("cas").display().to_string();
+        let db = Database::connect_and_migrate(&cfg.database.url, 4, 2).await.unwrap();
+        let cas = CasStore::from_config(&cfg.storage).unwrap();
+        let tracker = AccessTracker::spawn(db.clone(), Duration::from_secs(60));
+        let state = HfAppState::new(std::sync::Arc::new(cfg), db, cas, tracker);
+
+        let app = routes().with_state(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/admin/registries")
+            .header("authorization", "Bearer nh_admin_reg_enc_test")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::json!({
+                "name": "enc-peer",
+                "kind": "huggingface",
+                "endpoint_url": "http://127.0.0.1:19997",
+                "token": "hf_plain_secret_123"
+            }).to_string()))
+            .map_err(|e| e.to_string())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let body_text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!body_text.contains("hf_plain_secret_123"), "plaintext leaked in response: {body_text}");
+        let dto: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+        assert_eq!(dto["has_token"], serde_json::json!(true));
+        let id = dto["id"].as_str().unwrap();
+
+        let stored = state.db.upstreams().get_by_name("enc-peer").await.unwrap().unwrap();
+        let stored_token = stored.auth_token_enc.clone().unwrap();
+        assert!(stored_token.starts_with("enc:v1:"), "expected ciphertext prefix, got {stored_token}");
+        assert_eq!(state.decrypt_upstream_token(&stored_token).unwrap(), "hf_plain_secret_123");
+
+        // Update description without passing token -> keeps ciphertext via COALESCE.
+        let upd = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/admin/registries/{id}"))
+            .header("authorization", "Bearer nh_admin_reg_enc_test")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::json!({
+                "name": "enc-peer",
+                "kind": "huggingface",
+                "endpoint_url": "http://127.0.0.1:19997",
+                "description": "updated"
+            }).to_string()))
+            .unwrap();
+        let resp = app.oneshot(upd).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let after = state.db.upstreams().get_by_name("enc-peer").await.unwrap().unwrap();
+        assert_eq!(after.auth_token_enc.as_deref(), Some(stored_token.as_str()));
+        assert_eq!(state.decrypt_upstream_token(after.auth_token_enc.as_deref().unwrap()).unwrap(), "hf_plain_secret_123");
     }
 }

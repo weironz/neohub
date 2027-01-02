@@ -2,6 +2,7 @@ use bytes::BytesMut;
 use futures::StreamExt;
 use http::StatusCode;
 use neohub_hf_api::HfAppState;
+use crate::ratelimit::RateLimiter;
 use neohub_storage::{BoxChunkFuture, ChunkFetcher};
 use neohub_types::{NeoHubError, RepoKind, Result, Upstream, UpstreamHealth, UpstreamProbeResult};
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ pub struct FailoverChunkFetcher {
     file_path: String,
     failures: Arc<Mutex<HashMap<Uuid, u32>>>,
     chunk_timeout: Duration,
+    rate_limiter: Option<Arc<RateLimiter>>,
 }
 
 impl FailoverChunkFetcher {
@@ -48,7 +50,14 @@ impl FailoverChunkFetcher {
             file_path,
             failures: Arc::new(Mutex::new(HashMap::new())),
             chunk_timeout: DEFAULT_CHUNK_TIMEOUT,
+            rate_limiter: None,
         }
+    }
+
+    /// Attach a cooperative bandwidth limiter to chunk downloads.
+    pub fn with_rate_limiter(mut self, limiter: Option<Arc<RateLimiter>>) -> Self {
+        self.rate_limiter = limiter;
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -130,7 +139,12 @@ impl ChunkFetcher for FailoverChunkFetcher {
                         let mut read_err = None;
                         while let Some(item) = stream.next().await {
                             match item {
-                                Ok(chunk) => buf.extend_from_slice(&chunk),
+                                Ok(chunk) => {
+                                    if let Some(lim) = &this.rate_limiter {
+                                        lim.acquire(chunk.len()).await;
+                                    }
+                                    buf.extend_from_slice(&chunk)
+                                }
                                 Err(e) => {
                                     read_err = Some(NeoHubError::Upstream(format!(
                                         "stream interrupted from '{}': {e}",
@@ -244,9 +258,14 @@ pub async fn probe_upstream_once(
     };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
+        .danger_accept_invalid_certs(upstream.insecure)
         .build()
         .map_err(|e| NeoHubError::Internal(e.to_string()))?;
-    let res = client.get(&probe_url).send().await;
+    let mut req = client.get(&probe_url);
+    if let Some(auth) = state.upstream_auth_header(upstream)? {
+        req = req.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    let res = req.send().await;
     let latency_ms = start.elapsed().as_millis() as u64;
     let (healthy, status_code, error) = match res {
         Ok(r) => (r.status().as_u16() < 500, Some(r.status().as_u16()), None),

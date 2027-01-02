@@ -5,7 +5,9 @@ pub mod lfs;
 pub mod metadata;
 pub mod resolve;
 pub mod router;
+pub mod session;
 pub mod state;
+pub mod token_crypto;
 pub mod upload;
 pub mod upstream_client;
 

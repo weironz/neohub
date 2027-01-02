@@ -512,6 +512,18 @@ pub struct SyncJobPayload {
     pub target_upstream: Option<String>,
     #[serde(default)]
     pub bundle_path: Option<String>,
+    /// Optional destination project override for replicate jobs:
+    /// pull → local project name; push → remote destination organization.
+    /// `None` keeps the source namespace (legacy behaviour).
+    #[serde(default)]
+    pub target_project: Option<String>,
+    /// Optional transfer bandwidth cap in kilobits per second (None/<=0 = unlimited).
+    #[serde(default)]
+    pub bandwidth_kbps: Option<i64>,
+    /// Whether an existing destination repository/revision may be overwritten.
+    /// `None` preserves legacy jobs, which always overwrite.
+    #[serde(default)]
+    pub is_overwrite: Option<bool>,
 }
 
 // ── Domain Entities ──

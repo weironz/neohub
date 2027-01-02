@@ -1,5 +1,6 @@
 use crate::failover::FailoverChunkFetcher;
 use crate::prewarm::{build_globset, should_include};
+use crate::ratelimit::{throttle_stream, RateLimiter};
 use base64::Engine;
 use futures::StreamExt;
 use neohub_db::repos::repositories::NewTreeEntry;
@@ -7,7 +8,10 @@ use neohub_hf_api::metadata::parse_upstream_tree;
 use neohub_hf_api::upstream_client::{normalize_commit_oid, strip_quotes};
 use neohub_hf_api::HfAppState;
 use neohub_storage::{inspect_and_save_model_meta, open_blob_stream, write_stream_verified};
-use neohub_types::{BlobState, NeoHubError, RepoKind, Result, SyncJob, SyncMode, UpstreamKind};
+use neohub_types::{
+    BlobState, NeoHubError, ProjectKind, ProjectVisibility, RepoKind, Result, SyncJob, SyncMode,
+    UpstreamKind,
+};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -31,6 +35,40 @@ pub async fn run_replicate_pull(state: &HfAppState, job: &SyncJob) -> Result<u64
     let kind = job.payload.repo_type.unwrap_or(RepoKind::Model);
     let rev_name = job.target_revision.as_deref().unwrap_or("main");
     let full_id = format!("{ns}/{repo_name}");
+    let local_ns = job
+        .payload
+        .target_project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ns);
+    let local_full_id = format!("{local_ns}/{repo_name}");
+    let limiter = RateLimiter::from_kbps(job.payload.bandwidth_kbps);
+
+    // is_overwrite = Some(false): keep an already-completed local revision.
+    if job.payload.is_overwrite == Some(false) {
+        if let Some(existing_repo) = state
+            .db
+            .repos()
+            .get_by_ns_name(local_ns, kind, repo_name)
+            .await?
+        {
+            let complete = state
+                .db
+                .repos()
+                .get_revision(existing_repo.id, rev_name)
+                .await?
+                .is_some_and(|r| r.is_complete);
+            if complete {
+                info!(
+                    local_repo = %local_full_id,
+                    rev = %rev_name,
+                    "replicate_pull skipped existing complete revision (is_overwrite=false)"
+                );
+                return Ok(0);
+            }
+        }
+    }
 
     let allow = build_globset(&job.payload.allow_patterns)?;
     let ignore = build_globset(&job.payload.ignore_patterns)?;
@@ -77,7 +115,21 @@ pub async fn run_replicate_pull(state: &HfAppState, job: &SyncJob) -> Result<u64
         .collect();
     let total_bytes: u64 = selected.iter().map(|e| e.size_bytes.max(0) as u64).sum();
 
-    let project = state.db.projects().ensure_proxy_project(ns).await?;
+    let project = if local_ns == ns {
+        state.db.projects().ensure_proxy_project(ns).await?
+    } else {
+        state
+            .db
+            .projects()
+            .create_or_get(
+                local_ns,
+                local_ns,
+                ProjectVisibility::Public,
+                ProjectKind::Hosted,
+                None,
+            )
+            .await?
+    };
     let repo = state
         .db
         .repos()
@@ -133,14 +185,17 @@ pub async fn run_replicate_pull(state: &HfAppState, job: &SyncJob) -> Result<u64
 
         let sz_u64 = entry.size_bytes.max(0) as u64;
         if entry.blob_sha256.len() == 64 && sz_u64 > state.inflight.chunk_size() {
-            let fetcher = Arc::new(FailoverChunkFetcher::new(
-                state.clone(),
-                vec![peer.clone()],
-                kind,
-                full_id.clone(),
-                commit_oid.clone(),
-                entry.file_path.clone(),
-            ));
+            let fetcher = Arc::new(
+                FailoverChunkFetcher::new(
+                    state.clone(),
+                    vec![peer.clone()],
+                    kind,
+                    full_id.clone(),
+                    commit_oid.clone(),
+                    entry.file_path.clone(),
+                )
+                .with_rate_limiter(limiter.clone()),
+            );
             let (transfer, _) = state
                 .inflight
                 .get_or_spawn(
@@ -191,13 +246,12 @@ pub async fn run_replicate_pull(state: &HfAppState, job: &SyncJob) -> Result<u64
             let stream = resp
                 .stream
                 .ok_or_else(|| NeoHubError::Upstream("missing peer stream body".into()))?;
-            let (stored_sha, stored_sz) = write_stream_verified(
-                &state.cas,
+            let stream = throttle_stream(
                 stream.map(|r| r.map_err(|e| e.to_string())),
-                expected_sha,
-                expected_sz,
-            )
-            .await?;
+                limiter.clone(),
+            );
+            let (stored_sha, stored_sz) =
+                write_stream_verified(&state.cas, stream, expected_sha, expected_sz).await?;
             state
                 .db
                 .blobs()
@@ -242,6 +296,7 @@ pub async fn run_replicate_pull(state: &HfAppState, job: &SyncJob) -> Result<u64
 
     info!(
         repo = %full_id,
+        local_repo = %local_full_id,
         peer = %peer.name,
         files = final_entries.len(),
         transferred_bytes,
@@ -298,24 +353,57 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
     let entries = state.db.repos().list_tree_entries(rev.id).await?;
     let total_bytes: u64 = entries.iter().map(|e| e.size_bytes.max(0) as u64).sum();
 
+    let dst_ns = job
+        .payload
+        .target_project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ns);
+    let dst_full_id = format!("{dst_ns}/{repo_name}");
+    let limiter = RateLimiter::from_kbps(job.payload.bandwidth_kbps);
+
+    // is_overwrite = Some(false): skip when the remote already has this branch.
+    if job.payload.is_overwrite == Some(false) {
+        match state
+            .upstream
+            .fetch_repo_info(&target, kind, &dst_full_id, Some(rev_name))
+            .await
+        {
+            Ok(info)
+                if info
+                    .get("sha")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty()) =>
+            {
+                info!(
+                    repo = %format!("{ns}/{repo_name}"),
+                    remote = %dst_full_id,
+                    "replicate_push skipped existing remote revision (is_overwrite=false)"
+                );
+                return Ok(0);
+            }
+            Ok(_) => {}
+            Err(NeoHubError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+
     let base = target.endpoint_url.trim_end_matches('/');
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
+        .danger_accept_invalid_certs(target.insecure)
         .build()
         .map_err(|e| NeoHubError::Internal(e.to_string()))?;
 
-    let auth_header = target
-        .auth_token_enc
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|tok| format!("Bearer {tok}"));
+    let auth_header = state.upstream_auth_header(&target)?;
 
     // 1. Ensure destination repo exists
     let mut create_req = client
         .post(format!("{base}/api/repos/create"))
         .json(&json!({
             "name": repo_name,
-            "organization": ns,
+            "organization": dst_ns,
             "private": repo.is_private,
             "type": kind.as_db_str(),
             "exist_ok": true
@@ -365,7 +453,7 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
             .map(|(oid, sz)| json!({ "oid": oid, "size": sz }))
             .collect();
         let batch_url = format!(
-            "{base}/{}{ns}/{repo_name}.git/info/lfs/objects/batch",
+            "{base}/{}{dst_ns}/{repo_name}.git/info/lfs/objects/batch",
             kind.url_prefix()
         );
         let mut batch_req = client
@@ -410,7 +498,10 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
                     .and_then(|v| v.as_str())
                 {
                     let stream = open_blob_stream(&state.cas, oid, None, size).await?;
-                    let body = reqwest::Body::wrap_stream(stream);
+                    let body = reqwest::Body::wrap_stream(throttle_stream(
+                        stream,
+                        limiter.clone(),
+                    ));
                     let put_resp = client
                         .put(up_href)
                         .header(reqwest::header::CONTENT_LENGTH, size)
@@ -501,7 +592,7 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
     }
 
     let commit_url = format!(
-        "{base}/api/{}/{ns}/{repo_name}/commit/{rev_name}",
+        "{base}/api/{}/{dst_ns}/{repo_name}/commit/{rev_name}",
         kind.api_segment()
     );
     let mut commit_req = client
@@ -524,6 +615,7 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
 
     info!(
         repo = %format!("{ns}/{repo_name}"),
+        remote = %dst_full_id,
         target = %target_name,
         pushed_bytes,
         "replicate_push completed"

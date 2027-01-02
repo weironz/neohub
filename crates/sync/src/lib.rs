@@ -1,6 +1,7 @@
 pub mod bundle;
 pub mod failover;
 pub mod prewarm;
+pub mod ratelimit;
 pub mod replication;
 pub mod worker;
 

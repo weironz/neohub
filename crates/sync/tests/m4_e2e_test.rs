@@ -442,6 +442,138 @@ async fn m4_cross_site_replication_pull_and_push_with_dedup() {
         .unwrap()
         .is_some());
 
+    // 1) replicate_pull with target_project override: lands under local 'mirror-proj'.
+    let pull_renamed = hub_b
+        .db
+        .sync_jobs()
+        .create(
+            JobType::ReplicatePull,
+            None,
+            Some("main"),
+            &SyncJobPayload {
+                namespace: Some("deepseek-ai".into()),
+                repo: Some("demo-r1".into()),
+                repo_type: Some(RepoKind::Model),
+                source_upstream: Some("dc-global-peer-hub".into()),
+                target_project: Some("mirror-proj".into()),
+                is_overwrite: Some(false),
+                bandwidth_kbps: Some(4096),
+                ..Default::default()
+            },
+            80,
+        )
+        .await
+        .unwrap();
+    run_replicate_pull(&hub_b, &pull_renamed).await.unwrap();
+    let mirrored = hub_b
+        .db
+        .repos()
+        .get_by_ns_name("mirror-proj", RepoKind::Model, "demo-r1")
+        .await
+        .unwrap()
+        .expect("pulled repo should land in target_project mirror-proj");
+    let mrev = hub_b
+        .db
+        .repos()
+        .get_revision(mirrored.id, "main")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(mrev.is_complete);
+
+    // 2) is_overwrite = Some(false) skips an already-complete local revision.
+    let skip_pull = hub_b
+        .db
+        .sync_jobs()
+        .create(
+            JobType::ReplicatePull,
+            None,
+            Some("main"),
+            &SyncJobPayload {
+                namespace: Some("deepseek-ai".into()),
+                repo: Some("demo-r1".into()),
+                repo_type: Some(RepoKind::Model),
+                source_upstream: Some("dc-global-peer-hub".into()),
+                target_project: Some("mirror-proj".into()),
+                is_overwrite: Some(false),
+                ..Default::default()
+            },
+            80,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_replicate_pull(&hub_b, &skip_pull).await.unwrap(), 0);
+
+    // 3) Push with target_project remote organization override + encrypted target token.
+    let enc_c_token = hub_a.encrypt_upstream_token("nh_admin_c").unwrap();
+    assert!(enc_c_token.starts_with("enc:v1:"));
+    hub_a
+        .db
+        .upstreams()
+        .upsert(
+            "dc-west-peer",
+            UpstreamKind::NeoHub,
+            &format!("http://{c_addr}"),
+            Some(&enc_c_token),
+            100,
+            true,
+            8,
+        )
+        .await
+        .unwrap();
+
+    let push_renamed = hub_a
+        .db
+        .sync_jobs()
+        .create(
+            JobType::ReplicatePush,
+            None,
+            Some("main"),
+            &SyncJobPayload {
+                namespace: Some("deepseek-ai".into()),
+                repo: Some("demo-r1".into()),
+                repo_type: Some(RepoKind::Model),
+                target_upstream: Some("dc-west-peer".into()),
+                target_project: Some("remote-org".into()),
+                is_overwrite: Some(false),
+                ..Default::default()
+            },
+            80,
+        )
+        .await
+        .unwrap();
+    let _ = run_replicate_push(&hub_a, &push_renamed).await.unwrap();
+    assert!(hub_c
+        .db
+        .repos()
+        .get_by_ns_name("remote-org", RepoKind::Model, "demo-r1")
+        .await
+        .unwrap()
+        .is_some(), "push with target_project must create remote org remote-org/demo-r1");
+
+    // 4) Second push with is_overwrite=false skips existing remote branch -> 0 bytes.
+    let skip_push = hub_a
+        .db
+        .sync_jobs()
+        .create(
+            JobType::ReplicatePush,
+            None,
+            Some("main"),
+            &SyncJobPayload {
+                namespace: Some("deepseek-ai".into()),
+                repo: Some("demo-r1".into()),
+                repo_type: Some(RepoKind::Model),
+                target_upstream: Some("dc-west-peer".into()),
+                target_project: Some("remote-org".into()),
+                is_overwrite: Some(false),
+                ..Default::default()
+            },
+            80,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_replicate_push(&hub_a, &skip_push).await.unwrap(), 0);
+
     a_srv.abort();
     c_srv.abort();
 }

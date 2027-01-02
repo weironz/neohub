@@ -825,6 +825,9 @@ pub async fn trigger_prewarm(req: CreateSyncJobRequest) -> Result<SyncJob, Serve
             source_upstream: req.source_upstream,
             target_upstream: req.target_upstream,
             bundle_path: req.bundle_path,
+            target_project: None,
+            bandwidth_kbps: None,
+            is_overwrite: None,
         };
         ctx.state
             .db
@@ -909,6 +912,14 @@ pub async fn save_upstream(input: CreateUpstreamInput) -> Result<Upstream, Serve
         let ctx = get_ctx()?;
         let kind = neohub_types::UpstreamKind::from_str(&input.kind)
             .unwrap_or(neohub_types::UpstreamKind::HuggingFace);
+        let encrypted_token = match input.auth_token.as_deref().filter(|s| !s.is_empty()) {
+            Some(plain) => Some(
+                ctx.state
+                    .encrypt_upstream_token(plain)
+                    .map_err(|e| ServerFnError::new(e.to_string()))?,
+            ),
+            None => None,
+        };
         ctx.state
             .db
             .upstreams()
@@ -916,7 +927,7 @@ pub async fn save_upstream(input: CreateUpstreamInput) -> Result<Upstream, Serve
                 &input.name,
                 kind,
                 &input.endpoint_url,
-                input.auth_token.as_deref().filter(|s| !s.is_empty()),
+                encrypted_token.as_deref(),
                 input.priority,
                 input.is_enabled,
                 16,
