@@ -163,6 +163,26 @@ jobs:
           echo "repo=$REPO" >> "$GITHUB_OUTPUT"
           echo "Pushed Docker Hub images: ${REPO}:${TAG}, ${REPO}:latest"
 
+      - name: Build and push website image to Docker Hub
+        id: dockerhub_website
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]] || { echo "::error::Missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret"; exit 1; }
+          REPO="${DOCKERHUB_USERNAME}/neohub-website"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          trap 'docker logout >/dev/null 2>&1 || true' EXIT
+          docker build --provenance=false --sbom=false \
+            -f website/Dockerfile \
+            -t "${REPO}:${TAG}" -t "${REPO}:latest" website
+          docker push "${REPO}:${TAG}"
+          docker push "${REPO}:latest"
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+          echo "Pushed Docker Hub website images: ${REPO}:${TAG}, ${REPO}:latest"
+
       - name: Push verified image to Aliyun ACR
         id: acr
         env:
@@ -206,6 +226,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
           SHA: ${{ steps.ver.outputs.sha }}
           DH_REPO: ${{ steps.dockerhub.outputs.repo }}
+          DH_WEB_REPO: ${{ steps.dockerhub_website.outputs.repo }}
           ACR_REPO: ${{ steps.acr.outputs.repo }}
         run: |
           set -euo pipefail
@@ -233,6 +254,7 @@ jobs:
           ## Container Images
 
           - Docker Hub: \`${DH_REPO}:${TAG}\`, \`${DH_REPO}:latest\`
+          - Docker Hub (website): \`${DH_WEB_REPO}:${TAG}\`, \`${DH_WEB_REPO}:latest\`
           - Aliyun ACR: \`${ACR_REPO}:${TAG}\`, \`${ACR_REPO}:latest\`
 
           ## Changes

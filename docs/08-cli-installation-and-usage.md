@@ -35,7 +35,7 @@ neohub --help
 
 ```bash
 # 安装指定版本（推荐生产环境锁定版本）
-curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh -s -- v0.0.4
+curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh | sh -s -- v0.0.5
 
 # 安装到自定义目录（无需 root）
 curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install.sh \
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install
 
 | 环境变量 / 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `NEOHUB_VERSION` 或第一个位置参数 | 最新 GitHub Release | 版本 tag，支持 `v0.0.4` 或 `0.0.4` |
+| `NEOHUB_VERSION` 或第一个位置参数 | 最新 GitHub Release | 版本 tag，支持 `v0.0.5` 或 `0.0.5` |
 | `NEOHUB_INSTALL_DIR` | root 或 `/usr/local/bin` 可写时为 `/usr/local/bin`，否则 `~/.local/bin` | 安装目录，不存在会自动创建 |
 | `NEOHUB_REPO` | `weironz/neohub` | 用于镜像/私有 fork 场景覆盖 GitHub 仓库 slug |
 | `NEOHUB_NO_MODIFY_PATH` | 未设置 | 设为 `1` 时跳过自动写入 shell 配置文件（需自行配置 `PATH`） |
@@ -69,14 +69,14 @@ curl -fsSL https://raw.githubusercontent.com/weironz/neohub/main/scripts/install
 
    重复执行不会重复追加；如已手动配置或安装目录已在 `PATH` 中则不做修改。安装脚本无法直接修改父 Shell 的环境变量，配置完成后新开终端即可直接使用 `neohub`，当前终端可按提示执行 `export PATH="<install_dir>:$PATH"` 或 `source` 对应配置文件生效。
 
-> **版本兼容说明**：自 `v0.0.4` 起 CLI 发布资产名为 `neohub-<tag>-linux-x86_64`；`v0.0.3` 及更早版本沿用的是 `neohub-cli-<tag>-linux-x86_64`。安装脚本会自动回退到旧资产名，因此对 `v0.0.3` 也能一键安装（该版本二进制 `--version` 仍显示 `neohub-cli 0.0.3`，升级到新版本后显示 `neohub <version>`）。
+> **版本兼容说明**：自 `v0.0.5-KEEP` 起 CLI 发布资产名为 `neohub-<tag>-linux-x86_64`；`v0.0.3` 及更早版本沿用的是 `neohub-cli-<tag>-linux-x86_64`。安装脚本会自动回退到旧资产名，因此对 `v0.0.3` 也能一键安装（该版本二进制 `--version` 仍显示 `neohub-cli 0.0.3`，升级到新版本后显示 `neohub <version>`）。
 
 ### 2.3 手动安装
 
 如无法执行远程脚本，可手动下载 Release 资产：
 
 ```bash
-VERSION=v0.0.4   # 以实际发布 tag 为准；v0.0.3 及更早请改用 ASSET="neohub-cli-${VERSION}-linux-x86_64"
+VERSION=v0.0.5   # 以实际发布 tag 为准；v0.0.3 及更早请改用 ASSET="neohub-cli-${VERSION}-linux-x86_64"
 ASSET="neohub-${VERSION}-linux-x86_64"
 BASE="https://github.com/weironz/neohub/releases/download/${VERSION}"
 
@@ -99,7 +99,7 @@ neohub --version
 ```bash
 neohub update              # 升级到最新 Release
 neohub update --check      # 仅检查是否有新版本
-neohub update --to v0.0.4  # 安装指定版本（也支持降级/重装）
+neohub update --to v0.0.5  # 安装指定版本（也支持降级/重装）
 ```
 
 也可以重新执行一键安装脚本覆盖安装：
@@ -131,7 +131,7 @@ neohub update --check --json
 neohub update
 
 # 安装指定版本（允许降级或强制重装）
-neohub update --to v0.0.4
+neohub update --to v0.0.5
 
 # 覆盖 GitHub 仓库（镜像/私有 fork，也可通过 NEOHUB_REPO 环境变量设置）
 neohub update --repo owner/neohub
@@ -142,7 +142,7 @@ neohub update --repo owner/neohub
 | 参数 | 说明 |
 | :--- | :--- |
 | `--check` | 仅解析最新 Release 并与当前版本比较，不下载、不替换 |
-| `--to <TAG>` | 指定目标版本（`v0.0.4` 或 `0.0.4`）；与当前版本相同时不执行替换，不同时按指定版本替换（支持降级/重装） |
+| `--to <TAG>` | 指定目标版本（`v0.0.5` 或 `0.0.5`）；与当前版本相同时不执行替换，不同时按指定版本替换（支持降级/重装） |
 | `--repo <owner/repo>` | GitHub 仓库 slug，默认 `weironz/neohub`，也可用环境变量 `NEOHUB_REPO` |
 | `--json`（全局） | 输出结构化 JSON，便于脚本解析 |
 
@@ -151,7 +151,7 @@ JSON 输出示例：
 ```json
 {
   "current": "0.0.3",
-  "latest": "v0.0.4",
+  "latest": "v0.0.5",
   "update_available": true
 }
 ```
