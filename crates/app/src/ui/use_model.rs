@@ -55,11 +55,25 @@ pub(crate) const DATA_ENDPOINT_PORT: u16 = 18080;
 /// Build `http://{host}:{port}` or fall back to the placeholder when the
 /// hostname is empty.
 pub(crate) fn format_endpoint(host: &str) -> String {
-    let host = host.trim();
-    if host.is_empty() {
-        DATA_ENDPOINT_FALLBACK.to_string()
+    let mut host = host.trim();
+    if let Some(rest) = host.strip_prefix("http://").or_else(|| host.strip_prefix("https://")) {
+        host = rest;
+    }
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        // IPv6 literal like [::1] or [::1]:18090 -> "::1"
+        rest.split_once(']').map(|(inner, _)| inner).unwrap_or(rest)
     } else {
-        format!("http://{host}:{}", DATA_ENDPOINT_PORT)
+        // Strip UI port like "10.2.30.42:18090" -> "10.2.30.42"
+        host.split_once(':').map(|(name, _)| name).unwrap_or(host)
+    };
+    let bare = bare.trim_end_matches('/');
+    if bare.is_empty() {
+        return DATA_ENDPOINT_FALLBACK.to_string();
+    }
+    if bare.contains(':') {
+        format!("http://[{bare}]:{}", DATA_ENDPOINT_PORT)
+    } else {
+        format!("http://{bare}:{}", DATA_ENDPOINT_PORT)
     }
 }
 
@@ -388,6 +402,16 @@ mod tests {
             "http://hub.example.com:18080"
         );
         assert_eq!(format_endpoint(""), DATA_ENDPOINT_FALLBACK);
+        // Regression: window.location.host includes the UI port (e.g. :18090);
+        // the data-plane endpoint must not become http://host:18090:18080.
+        assert_eq!(
+            format_endpoint("10.2.30.42:18090"),
+            "http://10.2.30.42:18080"
+        );
+        assert_eq!(
+            format_endpoint("hub.example.com:443"),
+            "http://hub.example.com:18080"
+        );
     }
 
     #[test]
