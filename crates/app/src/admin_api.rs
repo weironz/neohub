@@ -97,6 +97,9 @@ pub fn admin_router(state: HfAppState) -> Router {
             "/api/v1/self/ssh-keys/{id}",
             delete(handle_delete_my_ssh_key),
         )
+        .merge(crate::project_api::routes())
+        .merge(crate::registry_api::routes())
+        .merge(crate::sync_policy_api::routes())
         .with_state(state)
 }
 

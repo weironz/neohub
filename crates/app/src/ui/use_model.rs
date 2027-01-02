@@ -172,6 +172,43 @@ pub(crate) fn build_snippets(engine: Engine, endpoint: &str, repo_path: &str) ->
     }
 }
 
+/// Which MatrixHub-style transfer command a command dialog shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKind {
+    Upload,
+    Download,
+}
+
+/// Build the `hf upload` shell snippet shown in the upload command dialog.
+pub(crate) fn build_upload_command(endpoint: &str, repo_path: &str, is_dataset: bool) -> String {
+    let repo_type = if is_dataset { " --repo-type dataset" } else { "" };
+    format!(
+        "pip install -U huggingface_hub\nexport HF_ENDPOINT=\"{endpoint}\"\nexport HF_TOKEN=\"<your-neohub-token>\"\nhf upload {repo_path} .{repo_type}"
+    )
+}
+
+/// Build the `hf download` shell snippet shown in the download command dialog.
+pub(crate) fn build_download_command(endpoint: &str, repo_path: &str, is_dataset: bool) -> String {
+    let repo_name = repo_path.rsplit('/').next().unwrap_or(repo_path);
+    let repo_type = if is_dataset { " --repo-type dataset" } else { "" };
+    format!(
+        "pip install -U huggingface_hub\nexport HF_ENDPOINT=\"{endpoint}\"\nhf download {repo_path} --local-dir ./{repo_name}{repo_type}"
+    )
+}
+
+/// Pure dispatcher for the transfer dialog snippet.
+pub(crate) fn build_transfer_command(
+    kind: CommandKind,
+    endpoint: &str,
+    repo_path: &str,
+    is_dataset: bool,
+) -> String {
+    match kind {
+        CommandKind::Upload => build_upload_command(endpoint, repo_path, is_dataset),
+        CommandKind::Download => build_download_command(endpoint, repo_path, is_dataset),
+    }
+}
+
 /// Escape `s` for embedding inside a single-quoted JavaScript string literal.
 pub(crate) fn js_single_quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -334,6 +371,148 @@ pub fn UseModelDrawer(repo_path: String, open_signal: Signal<bool>) -> Element {
     }
 }
 
+/// Modal dialog showing the copyable upload / download command for a repo,
+/// MatrixHub-style ("上传模型文件" / "下载模型文件").
+#[component]
+pub fn CommandDialog(
+    kind: CommandKind,
+    repo_path: String,
+    is_dataset: bool,
+    open_signal: Signal<bool>,
+) -> Element {
+    let lang: Lang = use_lang();
+    let mut endpoint = use_signal(|| DATA_ENDPOINT_FALLBACK.to_string());
+    let mut copied = use_signal(|| false);
+
+    use_effect(move || {
+        if !open_signal() {
+            let _ = document::eval(ESC_CLOSE_SCRIPT);
+            return;
+        }
+        spawn(async move {
+            if let Ok(val) = document::eval(
+                "return (window.location && window.location.host) ? window.location.host : '';",
+            )
+            .await
+            {
+                if let Some(host) = val.as_str() {
+                    endpoint.set(format_endpoint(host));
+                }
+            }
+        });
+        let _ = document::eval(ESC_OPEN_SCRIPT);
+    });
+
+    if !open_signal() {
+        return rsx! {};
+    }
+
+    let ep = endpoint();
+    let code = build_transfer_command(kind, &ep, &repo_path, is_dataset);
+    let (title_zh, title_en) = match kind {
+        CommandKind::Upload => {
+            if is_dataset {
+                ("上传数据集文件", "Upload dataset files")
+            } else {
+                ("上传模型文件", "Upload model files")
+            }
+        }
+        CommandKind::Download => {
+            if is_dataset {
+                ("下载数据集文件", "Download dataset files")
+            } else {
+                ("下载模型文件", "Download model files")
+            }
+        }
+    };
+    let (desc_zh, desc_en) = match (kind, is_dataset) {
+        (CommandKind::Upload, false) => (
+            "运行以下命令将本地文件上传到该模型。",
+            "Run the following command to upload local files to this model.",
+        ),
+        (CommandKind::Upload, true) => (
+            "运行以下命令将本地文件上传到该数据集。",
+            "Run the following command to upload local files to this dataset.",
+        ),
+        (CommandKind::Download, false) => (
+            "运行以下命令下载该模型。",
+            "Run the following command to download this model.",
+        ),
+        (CommandKind::Download, true) => (
+            "运行以下命令下载该数据集。",
+            "Run the following command to download this dataset.",
+        ),
+    };
+    let (hint_zh, hint_en) = match kind {
+        CommandKind::Upload => (
+            "提示：需要具备该命名空间写权限的 Access Token。",
+            "Note: requires an Access Token with write permission on this namespace.",
+        ),
+        CommandKind::Download => (
+            "提示：私有仓库需先配置 Access Token（hf auth login 或 HF_TOKEN）。",
+            "Note: private repositories require an Access Token (hf auth login or HF_TOKEN).",
+        ),
+    };
+    let code_for_btn = code.clone();
+    let copied_now = copied();
+
+    rsx! {
+        button {
+            id: "neohub-drawer-backdrop",
+            class: "drawer-backdrop",
+            "aria-label": t(lang, "关闭对话框", "Close dialog"),
+            onclick: move |_| open_signal.set(false),
+        }
+        div {
+            class: "drawer-panel",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t(lang, title_zh, title_en),
+            div { class: "drawer-head",
+                h3 { style: "margin: 0;", "{t(lang, title_zh, title_en)}" }
+                button {
+                    r#type: "button",
+                    class: "icon-btn",
+                    "aria-label": t(lang, "关闭", "Close"),
+                    onclick: move |_| open_signal.set(false),
+                    "✕"
+                }
+            }
+            p { class: "kpi-meta", style: "margin-top: 0;", "{t(lang, desc_zh, desc_en)}" }
+            div { class: "snippet-block",
+                div { class: "row snippet-head",
+                    span { class: "snippet-title", "{t(lang, \"终端命令\", \"Terminal command\")}" }
+                    button {
+                        r#type: "button",
+                        class: "btn btn-sm",
+                        onclick: move |_| {
+                            let js = format!(
+                                "try{{navigator.clipboard.writeText({});}}catch(e){{}}",
+                                js_single_quoted(&code_for_btn),
+                            );
+                            spawn(async move {
+                                let _ = document::eval(&js);
+                                copied.set(true);
+                                timer_sleep(std::time::Duration::from_secs(2)).await;
+                                if copied() {
+                                    copied.set(false);
+                                }
+                            });
+                        },
+                        if copied_now {
+                            "{t(lang, \"已复制\", \"Copied\")}"
+                        } else {
+                            "{t(lang, \"复制\", \"Copy\")}"
+                        }
+                    }
+                }
+                pre { class: "snippet-code mono", "data-lang": "bash", "{code}" }
+            }
+            p { class: "kpi-meta", "{t(lang, hint_zh, hint_en)}" }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +599,45 @@ mod tests {
         assert_eq!(js_single_quoted("a'b"), "'a\\'b'");
         assert_eq!(js_single_quoted("a\\b"), "'a\\\\b'");
         assert_eq!(js_single_quoted("a\nb"), "'a\\nb'");
+    }
+
+    #[test]
+    fn upload_command_matches_matrixhub_shape() {
+        let cmd = build_upload_command("http://hub.local:18080", "org/model-a", false);
+        assert!(cmd.contains("pip install -U huggingface_hub"), "{cmd}");
+        assert!(cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""), "{cmd}");
+        assert!(cmd.contains("export HF_TOKEN=\"<your-neohub-token>\""), "{cmd}");
+        assert!(cmd.contains("hf upload org/model-a ."), "{cmd}");
+        assert!(!cmd.contains("--repo-type"), "{cmd}");
+
+        let ds = build_upload_command("http://hub.local:18080", "org/data-a", true);
+        assert!(ds.contains("hf upload org/data-a . --repo-type dataset"), "{ds}");
+    }
+
+    #[test]
+    fn download_command_matches_matrixhub_shape() {
+        let cmd = build_download_command("http://hub.local:18080", "org/model-a", false);
+        assert!(cmd.contains("pip install -U huggingface_hub"), "{cmd}");
+        assert!(cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""), "{cmd}");
+        assert!(
+            cmd.contains("hf download org/model-a --local-dir ./model-a"),
+            "{cmd}"
+        );
+        assert!(!cmd.contains("--repo-type"), "{cmd}");
+
+        let ds = build_download_command("http://hub.local:18080", "org/data-a", true);
+        assert!(
+            ds.contains("hf download org/data-a --local-dir ./data-a --repo-type dataset"),
+            "{ds}"
+        );
+    }
+
+    #[test]
+    fn transfer_command_dispatches_by_kind() {
+        let up = build_transfer_command(CommandKind::Upload, "http://x:18080", "a/b", false);
+        let down = build_transfer_command(CommandKind::Download, "http://x:18080", "a/b", false);
+        assert!(up.starts_with("pip install -U huggingface_hub\nexport HF_ENDPOINT"));
+        assert!(up.contains("hf upload"));
+        assert!(down.contains("hf download"));
     }
 }

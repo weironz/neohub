@@ -4,6 +4,7 @@ pub mod blobs;
 pub mod projects;
 pub mod repositories;
 pub mod sync_jobs;
+pub mod sync_policies;
 pub mod upstreams;
 
 use chrono::{DateTime, Utc};

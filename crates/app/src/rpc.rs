@@ -1,13 +1,43 @@
 use dioxus::prelude::*;
-#[cfg(feature = "server")]
-use neohub_types::RepoKind;
 use neohub_types::{
-    AuditEvent, CreateSyncJobRequest, DashboardStatsDto, Project, Repository, SyncJob, Upstream,
-    UpstreamProbeResult,
+    AuditEvent, CreateSyncJobRequest, DashboardStatsDto, Project, RepoKind, Repository, SyncJob,
+    Upstream, UpstreamProbeResult,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "server")]
 use uuid::Uuid;
+
+/// Metadata parsed from the YAML front-matter block of a model card README.md.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCardMeta {
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub pipeline_tag: Option<String>,
+    #[serde(default)]
+    pub library_name: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub base_model: Option<String>,
+}
+
+/// One branch / tag revision of a repository for the revision selector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionDto {
+    pub ref_name: String,
+    pub commit_oid: String,
+    pub updated_at: String,
+}
+
+/// Commit summary (author, message, oid, timestamp) of the currently selected revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitDto {
+    pub author: String,
+    pub message: String,
+    pub oid: String,
+    pub updated_at: String,
+}
 
 #[cfg(feature = "server")]
 #[derive(Clone)]
@@ -24,7 +54,7 @@ pub fn init_ui_context(ctx: UiContext) {
 }
 
 #[cfg(feature = "server")]
-fn get_ctx() -> Result<&'static UiContext, ServerFnError> {
+pub(crate) fn get_ctx() -> Result<&'static UiContext, ServerFnError> {
     UI_CTX
         .get()
         .ok_or_else(|| ServerFnError::new("missing NeoHub UI server context"))
@@ -36,6 +66,12 @@ pub struct RepoDetailDto {
     pub files: Vec<RepoFileDto>,
     pub readme_html: Option<String>,
     pub commit_oid: Option<String>,
+    #[serde(default)]
+    pub card_meta: ModelCardMeta,
+    #[serde(default)]
+    pub revisions: Vec<RevisionDto>,
+    #[serde(default)]
+    pub commit: Option<CommitDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,11 +237,12 @@ pub async fn fetch_repos(
     }
 }
 
-#[get("/api/ui/repo-detail?repo_type&ns&repo")]
+#[get("/api/ui/repo-detail?repo_type&ns&repo&revision")]
 pub async fn fetch_repo_detail(
     repo_type: String,
     ns: String,
     repo: String,
+    revision: Option<String>,
 ) -> Result<RepoDetailDto, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -220,26 +257,72 @@ pub async fn fetch_repo_detail(
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?
             .ok_or_else(|| ServerFnError::new("repository not found"))?;
+
+        // Revisions list: default branch first, then whatever order the store returned.
+        let mut raw_revs = ctx
+            .state
+            .db
+            .repos()
+            .list_revisions(r.id)
+            .await
+            .unwrap_or_default();
+        if let Some(pos) = raw_revs.iter().position(|rv| rv.ref_name == r.default_branch) {
+            if pos > 0 {
+                let d = raw_revs.remove(pos);
+                raw_revs.insert(0, d);
+            }
+        }
+        let revisions: Vec<RevisionDto> = raw_revs
+            .iter()
+            .map(|rv| RevisionDto {
+                ref_name: rv.ref_name.clone(),
+                commit_oid: rv.commit_oid.clone(),
+                updated_at: neohub_types::format_ts_utc(rv.updated_at),
+            })
+            .collect();
+
+        let selected = revision
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let target_ref = selected.unwrap_or(r.default_branch.as_str());
         let rev = ctx
             .state
             .db
             .repos()
-            .get_revision(r.id, &r.default_branch)
+            .get_revision(r.id, target_ref)
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
-        let (commit_oid, entries) = match rev {
-            Some(rv) => (
-                Some(rv.commit_oid),
-                ctx.state
+        if rev.is_none() && selected.is_some() {
+            return Err(ServerFnError::new(format!(
+                "revision '{target_ref}' not found"
+            )));
+        }
+        let (commit_oid, commit, entries) = match rev {
+            Some(rv) => {
+                let commit = CommitDto {
+                    author: rv
+                        .author_name
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "neohub".to_string()),
+                    message: rv.commit_message.clone().unwrap_or_default(),
+                    oid: rv.commit_oid.clone(),
+                    updated_at: neohub_types::format_ts_utc(rv.updated_at),
+                };
+                let entries = ctx
+                    .state
                     .db
                     .repos()
                     .list_tree_entries(rv.id)
                     .await
-                    .unwrap_or_default(),
-            ),
-            None => (None, vec![]),
+                    .unwrap_or_default();
+                (Some(rv.commit_oid), Some(commit), entries)
+            }
+            None => (None, None, vec![]),
         };
         let mut readme_html = None;
+        let mut card_meta = ModelCardMeta::default();
         let mut files = Vec::with_capacity(entries.len());
         for e in entries {
             let ready = e.storage_state == Some(neohub_types::BlobState::Ready);
@@ -249,6 +332,7 @@ pub async fn fetch_repo_detail(
                         .await
                 {
                     let md = String::from_utf8_lossy(&bytes);
+                    card_meta = parse_card_meta(&md);
                     readme_html = Some(render_markdown_safe(&md));
                 }
             }
@@ -265,10 +349,374 @@ pub async fn fetch_repo_detail(
             files,
             readme_html,
             commit_oid,
+            card_meta,
+            revisions,
+            commit,
         })
     }
     #[cfg(not(feature = "server"))]
     {
+        let _ = (repo_type, ns, repo, revision);
+        unreachable!()
+    }
+}
+
+/// Strip a UTF-8 BOM and return the raw YAML front-matter block (without the
+/// `---` delimiters) when a complete `---` ... `---`/`...` block exists at the
+/// top of the document. Returns `None` for missing or unterminated blocks.
+#[allow(dead_code)]
+pub(crate) fn front_matter_block(md: &str) -> Option<&str> {
+    let s = md.strip_prefix('\u{feff}').unwrap_or(md);
+    let first_nl = s.find('\n')?;
+    if s[..first_nl].trim_end_matches('\r').trim() != "---" {
+        return None;
+    }
+    let rest_start = first_nl + 1;
+    let mut offset = rest_start;
+    for line in s[rest_start..].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r').trim();
+        if trimmed == "---" || trimmed == "..." {
+            return Some(&s[rest_start..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn unquote_yaml(s: &str) -> String {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        s[1..s.len() - 1].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Parse a scalar or inline YAML flow list (`[a, b]`) into a list of values.
+#[allow(dead_code)]
+fn parse_yaml_value_list(value: &str) -> Vec<String> {
+    let v = value.trim();
+    if let Some(inner) = v.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        inner
+            .split(',')
+            .map(|p| unquote_yaml(p.trim()))
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        let one = unquote_yaml(v);
+        if one.is_empty() {
+            vec![]
+        } else {
+            vec![one]
+        }
+    }
+}
+
+/// Parse the YAML front-matter of a model card README into typed metadata.
+/// Handles `key: value`, block lists (`tags:` followed by `- item`), inline
+/// lists (`[a, b]`), quoted scalars, UTF-8 BOM and CRLF line endings.
+#[allow(dead_code)]
+pub(crate) fn parse_card_meta(md: &str) -> ModelCardMeta {
+    let mut meta = ModelCardMeta::default();
+    let Some(block) = front_matter_block(md) else {
+        return meta;
+    };
+    let mut in_tags = false;
+    let mut in_base_model = false;
+    for raw in block.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            let val = unquote_yaml(rest.trim());
+            if val.is_empty() {
+                continue;
+            }
+            if in_tags {
+                meta.tags.push(val);
+            } else if in_base_model && meta.base_model.is_none() {
+                meta.base_model = Some(val);
+            }
+            continue;
+        }
+        // Only top-level (unindented) keys are interpreted; nested mappings are ignored.
+        if line.len() != line.trim_start().len() {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        in_tags = false;
+        in_base_model = false;
+        match key {
+            "tags" | "tag" => {
+                if value.is_empty() {
+                    in_tags = true;
+                } else {
+                    meta.tags.extend(parse_yaml_value_list(value));
+                }
+            }
+            "base_model" => {
+                if value.is_empty() {
+                    in_base_model = true;
+                } else {
+                    let items = parse_yaml_value_list(value);
+                    if let Some(first) = items.into_iter().next() {
+                        meta.base_model = Some(first);
+                    }
+                }
+            }
+            "license" => {
+                let v = unquote_yaml(value);
+                if !v.is_empty() {
+                    meta.license = Some(v);
+                }
+            }
+            "pipeline_tag" => {
+                let v = unquote_yaml(value);
+                if !v.is_empty() {
+                    meta.pipeline_tag = Some(v);
+                }
+            }
+            "library_name" => {
+                let v = unquote_yaml(value);
+                if !v.is_empty() {
+                    meta.library_name = Some(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
+}
+
+/// Validate a namespace / repository identifier: non-empty, ASCII
+/// `[A-Za-z0-9][A-Za-z0-9._-]*`, and never containing `..`.
+pub(crate) fn validate_identifier(s: &str) -> Result<(), &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("must not be empty");
+    }
+    if s.contains("..") {
+        return Err("must not contain '..'");
+    }
+    let mut chars = s.chars();
+    let first = chars.next().unwrap_or('\0');
+    if !first.is_ascii_alphanumeric() {
+        return Err("must start with an ASCII letter or digit");
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') {
+        return Err("may only contain ASCII letters, digits, '.', '_' and '-'");
+    }
+    Ok(())
+}
+
+/// Parse the UI repo-type value; the create-model UI only supports model/dataset.
+pub(crate) fn parse_ui_repo_kind(s: &str) -> Result<RepoKind, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "model" | "models" => Ok(RepoKind::Model),
+        "dataset" | "datasets" => Ok(RepoKind::Dataset),
+        other => Err(format!("unsupported repo type: {other}")),
+    }
+}
+
+#[cfg(feature = "server")]
+fn ui_commit_oid(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(seed.as_bytes()));
+    digest[..40].to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRepoUiInput {
+    pub project: String,
+    pub name: String,
+    pub repo_type: String,
+    pub visibility: String,
+}
+
+/// Create a hosted repository from the UI "Create Model" form.
+#[post("/api/ui/repo-create")]
+pub async fn create_repo_rpc(input: CreateRepoUiInput) -> Result<Repository, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use std::str::FromStr;
+        let ctx = get_ctx()?;
+        let project_name = input.project.trim();
+        let repo_name = input.name.trim();
+        validate_identifier(project_name)
+            .map_err(|e| ServerFnError::new(format!("namespace {e}")))?;
+        validate_identifier(repo_name).map_err(|e| ServerFnError::new(format!("name {e}")))?;
+        let kind = parse_ui_repo_kind(&input.repo_type).map_err(ServerFnError::new)?;
+        let visibility = neohub_types::ProjectVisibility::from_str(input.visibility.trim())
+            .map_err(ServerFnError::new)?;
+        let is_private = matches!(visibility, neohub_types::ProjectVisibility::Private);
+
+        let project = ctx
+            .state
+            .db
+            .projects()
+            .create_or_get(
+                project_name,
+                project_name,
+                visibility,
+                neohub_types::ProjectKind::Hosted,
+                None,
+            )
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+        if ctx
+            .state
+            .db
+            .repos()
+            .get_by_project_and_name(project.id, kind, repo_name)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?
+            .is_some()
+        {
+            return Err(ServerFnError::new(format!(
+                "{} '{}' already exists in namespace '{}'",
+                kind.as_db_str(),
+                repo_name,
+                project.name
+            )));
+        }
+
+        let repo = ctx
+            .state
+            .db
+            .repos()
+            .create_or_get(
+                project.id,
+                repo_name,
+                kind,
+                neohub_types::SyncMode::Hosted,
+                None,
+                None,
+                is_private,
+            )
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+        let actor = current_actor_username(&ctx).await;
+        let init_oid = ui_commit_oid(&format!(
+            "init:{}:{}",
+            repo.id,
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let default_branch = if repo.default_branch.trim().is_empty() {
+            "main".to_string()
+        } else {
+            repo.default_branch.clone()
+        };
+        if let Err(e) = ctx
+            .state
+            .db
+            .repos()
+            .upsert_revision(
+                repo.id,
+                &default_branch,
+                &init_oid,
+                None,
+                Some("Initial commit"),
+                Some(actor.as_str()),
+                true,
+            )
+            .await
+        {
+            tracing::warn!(repo = %format!("{}/{}", project.name, repo_name), error = %e, "initial revision creation failed");
+        }
+
+        let _ = ctx
+            .state
+            .db
+            .audit()
+            .record(neohub_db::repos::audit::NewAuditEvent {
+                action: "repo.create".to_string(),
+                project_name: Some(project.name.clone()),
+                repo_name: Some(repo_name.to_string()),
+                revision_ref: Some(default_branch),
+                status_code: 200,
+                detail: serde_json::json!({
+                    "repo_type": kind.as_db_str(),
+                    "private": is_private,
+                    "source": "ui"
+                }),
+                ..Default::default()
+            })
+            .await;
+
+        Ok(repo)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = input;
+        unreachable!()
+    }
+}
+
+/// Delete a repository (and all its files/revisions) from the UI.
+#[post("/api/ui/repo-delete")]
+pub async fn delete_repo_rpc(
+    repo_type: String,
+    ns: String,
+    repo: String,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use std::str::FromStr;
+        let ctx = get_ctx()?;
+        let kind = RepoKind::from_str(&repo_type).unwrap_or(RepoKind::Model);
+        let r = ctx
+            .state
+            .db
+            .repos()
+            .get_by_ns_name(&ns, kind, &repo)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?
+            .ok_or_else(|| ServerFnError::new(format!("repository not found: {ns}/{repo}")))?;
+        let actor = current_actor_username(&ctx).await;
+        let deleted = ctx
+            .state
+            .db
+            .repos()
+            .delete_repo(r.id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        if !deleted {
+            return Err(ServerFnError::new("repository delete failed"));
+        }
+        let _ = ctx
+            .state
+            .db
+            .audit()
+            .record(neohub_db::repos::audit::NewAuditEvent {
+                action: "repo.delete".to_string(),
+                project_name: Some(r.project_name.clone()),
+                repo_name: Some(r.name.clone()),
+                status_code: 200,
+                detail: serde_json::json!({
+                    "repo_type": kind.as_db_str(),
+                    "actor": actor
+                }),
+                ..Default::default()
+            })
+            .await;
+        Ok(())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = (repo_type, ns, repo);
         unreachable!()
     }
 }
@@ -1385,5 +1833,82 @@ mod readme_sanitizer_tests {
         let md = "---\nlicense: mit\n\n# Still here\n";
         let out = render_markdown_safe(md);
         assert!(out.contains("Still here"), "output: {out}");
+    }
+}
+
+#[cfg(test)]
+mod card_meta_tests {
+    use super::{front_matter_block, parse_card_meta, parse_ui_repo_kind, validate_identifier};
+    use neohub_types::RepoKind;
+
+    #[test]
+    fn parses_basic_front_matter_fields() {
+        let md = "---\nlicense: mit\npipeline_tag: text-generation\nlibrary_name: transformers\ntags:\n- transformers\n- safetensors\n- \"deepseek_v41\"\nbase_model: org/base-model\n---\n# Card\n";
+        let m = parse_card_meta(md);
+        assert_eq!(m.license.as_deref(), Some("mit"));
+        assert_eq!(m.pipeline_tag.as_deref(), Some("text-generation"));
+        assert_eq!(m.library_name.as_deref(), Some("transformers"));
+        assert_eq!(m.tags, vec!["transformers", "safetensors", "deepseek_v41"]);
+        assert_eq!(m.base_model.as_deref(), Some("org/base-model"));
+    }
+
+    #[test]
+    fn handles_crlf_bom_and_quoted_scalars() {
+        let md = "\u{feff}---\r\nlicense: \"apache-2.0\"\r\npipeline_tag: 'image-text-to-text'\r\ntags:\r\n  - 'a'\r\n  - b\r\n---\r\nbody\r\n";
+        let m = parse_card_meta(md);
+        assert_eq!(m.license.as_deref(), Some("apache-2.0"));
+        assert_eq!(m.pipeline_tag.as_deref(), Some("image-text-to-text"));
+        assert_eq!(m.tags, vec!["a", "b"]);
+        assert!(m.library_name.is_none());
+        assert!(m.base_model.is_none());
+    }
+
+    #[test]
+    fn handles_inline_flow_lists_and_list_base_model() {
+        let md = "---\ntags: [foo, \"bar\", baz]\nbase_model:\n- first/model\n- second/model\n---\n";
+        let m = parse_card_meta(md);
+        assert_eq!(m.tags, vec!["foo", "bar", "baz"]);
+        assert_eq!(m.base_model.as_deref(), Some("first/model"));
+    }
+
+    #[test]
+    fn ignores_unknown_sections_and_nested_keys() {
+        let md = "---\nlicense: mit\nconfig:\n  tags:\n    - nested-ignored\nlanguage:\n- en\n---\n";
+        let m = parse_card_meta(md);
+        assert_eq!(m.license.as_deref(), Some("mit"));
+        assert!(m.tags.is_empty(), "nested tags leaked: {:?}", m.tags);
+        assert!(!m.tags.contains(&"en".to_string()));
+    }
+
+    #[test]
+    fn missing_or_unterminated_front_matter_yields_default() {
+        let no_fm = "# Just a readme\n\nlicense: mit\n";
+        assert!(front_matter_block(no_fm).is_none());
+        let m = parse_card_meta(no_fm);
+        assert_eq!(m, super::ModelCardMeta::default());
+
+        let unterminated = "---\nlicense: mit\n# no closing fence\n";
+        assert!(front_matter_block(unterminated).is_none());
+        assert_eq!(parse_card_meta(unterminated), super::ModelCardMeta::default());
+    }
+
+    #[test]
+    fn validation_rules_for_namespace_and_repo_names() {
+        for ok in ["a", "my-org", "Qwen2.5-7B", "a_b.c-d", "0abc"] {
+            assert!(validate_identifier(ok).is_ok(), "expected ok: {ok}");
+        }
+        for bad in ["", "  ", "-lead", ".dot", "_under", "has space", "a..b", "a/b", "中文"] {
+            assert!(validate_identifier(bad).is_err(), "expected err: {bad}");
+        }
+    }
+
+    #[test]
+    fn parse_ui_repo_kind_maps_model_dataset_and_rejects_space() {
+        assert_eq!(parse_ui_repo_kind("model").unwrap(), RepoKind::Model);
+        assert_eq!(parse_ui_repo_kind("models").unwrap(), RepoKind::Model);
+        assert_eq!(parse_ui_repo_kind("Dataset").unwrap(), RepoKind::Dataset);
+        assert_eq!(parse_ui_repo_kind("datasets").unwrap(), RepoKind::Dataset);
+        assert!(parse_ui_repo_kind("space").is_err());
+        assert!(parse_ui_repo_kind("").is_err());
     }
 }

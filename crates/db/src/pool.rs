@@ -202,6 +202,10 @@ impl Database {
         crate::repos::sync_jobs::SyncJobStore(&self.pool)
     }
 
+    pub fn sync_policies(&self) -> crate::repos::sync_policies::SyncPolicyStore<'_> {
+        crate::repos::sync_policies::SyncPolicyStore(&self.pool)
+    }
+
     pub fn audit(&self) -> crate::repos::audit::AuditStore<'_> {
         crate::repos::audit::AuditStore(&self.pool)
     }

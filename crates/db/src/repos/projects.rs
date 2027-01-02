@@ -1,15 +1,43 @@
 use super::{db_err, parse_ts, parse_uuid};
 use crate::DbPool;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use neohub_types::{
     format_ts_utc, new_uuid_v7, NeoHubError, Project, ProjectKind, ProjectMember, ProjectRole,
-    ProjectVisibility, Result,
+    ProjectVisibility, RepoKind, Result, SyncMode,
 };
 use sqlx::Row;
 use std::str::FromStr;
 use uuid::Uuid;
 
 pub struct ProjectStore<'a>(pub &'a DbPool);
+
+/// Lightweight read-only projection of a `repositories` row for the project
+/// detail page (model/dataset list). Avoids pulling the full `Repository`
+/// row (model_meta JSON, upstream joins) just to list a project's repos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRepoRow {
+    pub id: Uuid,
+    pub name: String,
+    pub repo_type: RepoKind,
+    pub sync_mode: SyncMode,
+    pub description: Option<String>,
+    pub total_size_bytes: i64,
+    pub is_pinned: bool,
+    pub is_private: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Project member joined with the user's robot flag, used by the project
+/// member management API (`member_type: "user" | "robot"`).
+#[derive(Debug, Clone)]
+pub struct ProjectMemberDetail {
+    pub project_id: Uuid,
+    pub user_id: Uuid,
+    pub username: Option<String>,
+    pub role: ProjectRole,
+    pub is_robot: bool,
+    pub created_at: DateTime<Utc>,
+}
 
 impl<'a> ProjectStore<'a> {
     pub async fn get_by_name(&self, name: &str) -> Result<Option<Project>> {
@@ -177,6 +205,120 @@ impl<'a> ProjectStore<'a> {
                 .await
                 .map_err(db_err)?;
                 Ok(v)
+            }
+        }
+    }
+
+    /// Update a project's visibility and bump `updated_at`.
+    /// Returns `None` when no project with `project_id` exists.
+    pub async fn update_visibility(
+        &self,
+        project_id: Uuid,
+        visibility: ProjectVisibility,
+    ) -> Result<Option<Project>> {
+        let now = Utc::now();
+        let affected = match self.0 {
+            DbPool::Postgres(pg) => {
+                sqlx::query("UPDATE projects SET visibility = $1, updated_at = $2 WHERE id = $3")
+                    .bind(visibility.as_str())
+                    .bind(now)
+                    .bind(project_id)
+                    .execute(pg)
+                    .await
+                    .map_err(db_err)?
+                    .rows_affected()
+            }
+            DbPool::Sqlite(sq) => {
+                sqlx::query("UPDATE projects SET visibility = ?1, updated_at = ?2 WHERE id = ?3")
+                    .bind(visibility.as_str())
+                    .bind(format_ts_utc(now))
+                    .bind(project_id.to_string())
+                    .execute(&sq.writer)
+                    .await
+                    .map_err(db_err)?
+                    .rows_affected()
+            }
+        };
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get_by_id(project_id).await
+    }
+
+    /// List all repositories belonging to a project, newest-updated first.
+    pub async fn list_project_repos(&self, project_id: Uuid) -> Result<Vec<ProjectRepoRow>> {
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT id, name, repo_type, sync_mode, description, total_size_bytes, is_pinned, is_private, updated_at
+                    FROM repositories
+                    WHERE project_id = $1
+                    ORDER BY updated_at DESC, name ASC
+                    "#,
+                )
+                .bind(project_id)
+                .fetch_all(pg)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_pg_project_repo).collect()
+            }
+            DbPool::Sqlite(sq) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT id, name, repo_type, sync_mode, description, total_size_bytes, is_pinned, is_private, updated_at
+                    FROM repositories
+                    WHERE project_id = ?1
+                    ORDER BY updated_at DESC, name ASC
+                    "#,
+                )
+                .bind(project_id.to_string())
+                .fetch_all(&sq.reader)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_sqlite_project_repo).collect()
+            }
+        }
+    }
+
+    /// List project members joined with `users` so the caller can distinguish
+    /// human users from robot accounts (`is_robot`).
+    pub async fn list_members_detailed(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ProjectMemberDetail>> {
+        match self.0 {
+            DbPool::Postgres(pg) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT pm.project_id, pm.user_id, u.username, u.is_robot, pm.role, pm.created_at
+                    FROM project_members pm
+                    JOIN users u ON u.id = pm.user_id
+                    WHERE pm.project_id = $1
+                    ORDER BY pm.created_at ASC, u.username ASC
+                    "#,
+                )
+                .bind(project_id)
+                .fetch_all(pg)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_pg_member_detail).collect()
+            }
+            DbPool::Sqlite(sq) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT pm.project_id, pm.user_id, u.username, u.is_robot, pm.role, pm.created_at
+                    FROM project_members pm
+                    JOIN users u ON u.id = pm.user_id
+                    WHERE pm.project_id = ?1
+                    ORDER BY pm.created_at ASC, u.username ASC
+                    "#,
+                )
+                .bind(project_id.to_string())
+                .fetch_all(&sq.reader)
+                .await
+                .map_err(db_err)?;
+                rows.iter().map(map_sqlite_member_detail).collect()
             }
         }
     }
@@ -422,5 +564,69 @@ fn map_sqlite_project(row: &sqlx::sqlite::SqliteRow) -> Result<Project> {
         quota_limit_bytes: row.get("quota_limit_bytes"),
         created_at: parse_ts(&created_s)?,
         updated_at: parse_ts(&updated_s)?,
+    })
+}
+
+fn map_pg_project_repo(row: &sqlx::postgres::PgRow) -> Result<ProjectRepoRow> {
+    let type_s: String = row.get("repo_type");
+    let sync_s: String = row.get("sync_mode");
+    Ok(ProjectRepoRow {
+        id: row.get("id"),
+        name: row.get("name"),
+        repo_type: RepoKind::from_str(&type_s).map_err(NeoHubError::Database)?,
+        sync_mode: SyncMode::from_str(&sync_s).map_err(NeoHubError::Database)?,
+        description: row.get("description"),
+        total_size_bytes: row.get("total_size_bytes"),
+        is_pinned: row.get("is_pinned"),
+        is_private: row.get("is_private"),
+        updated_at: row.get("updated_at"),
+    })
+}
+
+fn map_sqlite_project_repo(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectRepoRow> {
+    let id_s: String = row.get("id");
+    let type_s: String = row.get("repo_type");
+    let sync_s: String = row.get("sync_mode");
+    let is_pinned: i64 = row.get("is_pinned");
+    let is_private: i64 = row.get("is_private");
+    let updated_s: String = row.get("updated_at");
+    Ok(ProjectRepoRow {
+        id: parse_uuid(&id_s)?,
+        name: row.get("name"),
+        repo_type: RepoKind::from_str(&type_s).map_err(NeoHubError::Database)?,
+        sync_mode: SyncMode::from_str(&sync_s).map_err(NeoHubError::Database)?,
+        description: row.get("description"),
+        total_size_bytes: row.get("total_size_bytes"),
+        is_pinned: is_pinned != 0,
+        is_private: is_private != 0,
+        updated_at: parse_ts(&updated_s)?,
+    })
+}
+
+fn map_pg_member_detail(row: &sqlx::postgres::PgRow) -> Result<ProjectMemberDetail> {
+    let role_s: String = row.get("role");
+    Ok(ProjectMemberDetail {
+        project_id: row.get("project_id"),
+        user_id: row.get("user_id"),
+        username: row.get("username"),
+        role: ProjectRole::from_str(&role_s).map_err(NeoHubError::Database)?,
+        is_robot: row.get("is_robot"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn map_sqlite_member_detail(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectMemberDetail> {
+    let pid: String = row.get("project_id");
+    let uid: String = row.get("user_id");
+    let role_s: String = row.get("role");
+    let created_s: String = row.get("created_at");
+    let is_robot: i64 = row.get("is_robot");
+    Ok(ProjectMemberDetail {
+        project_id: parse_uuid(&pid)?,
+        user_id: parse_uuid(&uid)?,
+        username: row.get("username"),
+        role: ProjectRole::from_str(&role_s).map_err(NeoHubError::Database)?,
+        is_robot: is_robot != 0,
+        created_at: parse_ts(&created_s)?,
     })
 }

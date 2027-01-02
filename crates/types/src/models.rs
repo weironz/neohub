@@ -584,6 +584,92 @@ pub struct Upstream {
     pub is_enabled: bool,
     pub health_status: UpstreamHealth,
     pub concurrency_limit: i32,
+    /// Free-form description shown in the registry management table.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Basic-auth username paired with `auth_token_enc` as the access secret.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// When true, remote TLS certificates are NOT verified (self-signed peers).
+    #[serde(default)]
+    pub insecure: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPolicyType {
+    Pull,
+    Push,
+}
+
+impl SyncPolicyType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pull => "pull",
+            Self::Push => "push",
+        }
+    }
+}
+
+impl FromStr for SyncPolicyType {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "pull" => Ok(Self::Pull),
+            "push" => Ok(Self::Push),
+            other => Err(format!("unknown sync policy type: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncTriggerType {
+    Manual,
+    Scheduled,
+}
+
+impl SyncTriggerType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+
+impl FromStr for SyncTriggerType {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "scheduled" => Ok(Self::Scheduled),
+            other => Err(format!("unknown sync trigger type: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPolicy {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub policy_type: SyncPolicyType,
+    pub trigger_type: SyncTriggerType,
+    pub cron_expr: Option<String>,
+    pub source_registry_id: Option<Uuid>,
+    pub target_project_name: Option<String>,
+    pub target_registry_id: Option<Uuid>,
+    pub resource_name: Option<String>,
+    pub resource_types: Vec<String>,
+    pub bandwidth_kbps: i64,
+    pub is_overwrite: bool,
+    pub is_disabled: bool,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_status: Option<String>,
+    pub last_message: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

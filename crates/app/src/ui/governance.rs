@@ -1,5 +1,6 @@
 use super::i18n::{t, use_lang};
 use super::timer_sleep;
+use super::Route;
 use crate::rpc::{
     create_project_rpc, create_token_rpc, fetch_audit_events, fetch_projects, fetch_tokens,
     revoke_token_rpc, CreateProjectInput, CreateTokenInput,
@@ -117,7 +118,12 @@ pub fn ProjectsPage() -> Element {
                         tbody {
                             for p in list.iter() {
                                 tr {
-                                    td { class: "mono", "{p.name}" }
+                                    td { class: "mono",
+                                        Link {
+                                            to: Route::ProjectDetail { name: p.name.clone() },
+                                            "{p.name}"
+                                        }
+                                    }
                                     td { span { class: "badge", "{p.kind.as_str()}" } }
                                     td { span { class: "badge badge-accent", "{p.visibility.as_str()}" } }
                                     td {

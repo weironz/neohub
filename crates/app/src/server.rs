@@ -52,6 +52,7 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
     let _worker_tx = neohub_sync::spawn_workers(state.clone(), cfg.server.worker_concurrency);
     let _gc_tx = neohub_sync::spawn_gc_loop(state.clone());
     let _probe_tx = neohub_sync::spawn_health_probe_loop(state.clone());
+    let _scheduler = crate::sync_policy_api::spawn_scheduler(state.clone());
 
     crate::rpc::init_ui_context(UiContext {
         state: state.clone(),

@@ -1,15 +1,18 @@
 #![allow(unreachable_code)]
 
 pub mod account;
+pub mod create_model;
 pub mod dashboard;
 pub mod governance;
 pub mod i18n;
 pub mod layout;
 pub mod login;
 pub mod profile;
+pub mod project_detail;
 pub mod repo_detail;
 pub mod repos;
 pub mod sync_jobs;
+pub mod sync_policies;
 pub mod upstreams;
 pub mod use_model;
 
@@ -42,6 +45,14 @@ pub enum Route {
     Upstreams {},
     #[route("/-/projects")]
     Projects {},
+    #[route("/-/projects/:name")]
+    ProjectDetail {
+        name: String,
+    },
+    #[route("/-/create-model")]
+    CreateModel {},
+    #[route("/-/sync-policies")]
+    SyncPolicies {},
     #[route("/-/tokens")]
     Tokens {},
     #[route("/-/audit")]
@@ -188,6 +199,21 @@ fn Upstreams() -> Element {
 #[component]
 fn Projects() -> Element {
     rsx! { governance::ProjectsPage {} }
+}
+
+#[component]
+fn ProjectDetail(name: String) -> Element {
+    rsx! { project_detail::ProjectDetailPage { name } }
+}
+
+#[component]
+fn CreateModel() -> Element {
+    rsx! { create_model::CreateModelPage {} }
+}
+
+#[component]
+fn SyncPolicies() -> Element {
+    rsx! { sync_policies::SyncPoliciesPage {} }
 }
 
 #[component]
@@ -688,4 +714,50 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .detail-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .detail-tab.active { color: var(--heading); border-bottom-color: var(--accent); }
 .detail-empty { color: var(--muted); font-size: 0.9rem; padding: 8px 0; }
+
+/* === Shared alignment UI utilities (user menu, tags, modals, forms) === */
+.user-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+.user-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid transparent; background: transparent; color: var(--text);
+  padding: 4px 8px; border-radius: 999px; cursor: pointer; font-size: 0.86rem; font-weight: 600;
+}
+.user-chip:hover { background: var(--surface-2); }
+.avatar {
+  width: 26px; height: 26px; border-radius: 50%; display: inline-flex;
+  align-items: center; justify-content: center;
+  background: var(--surface-2); color: var(--heading); font-size: 0.78rem; font-weight: 700;
+  border: 1px solid var(--border); text-transform: uppercase;
+}
+.user-pop {
+  position: absolute; right: 0; top: calc(100% + 8px); min-width: 188px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow); padding: 6px; z-index: 96;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.user-pop-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 10px; border-radius: 6px; border: none; background: transparent;
+  color: var(--text); text-align: left; cursor: pointer; font-size: 0.88rem;
+  text-decoration: none;
+}
+.user-pop-item:hover { background: var(--surface-2); text-decoration: none; }
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.warn-box {
+  background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-bd);
+  border-radius: 8px; padding: 10px 12px; font-size: 0.88rem; margin: 10px 0;
+}
+.field-label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text); margin: 12px 0 6px; }
+.char-count { color: var(--muted); font-size: 0.75rem; font-weight: 400; float: right; }
+.modal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.check-row { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; margin: 8px 0; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.role-hint { color: var(--muted); font-size: 0.8rem; }
+.cell-actions { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.link-btn {
+  border: none; background: transparent; color: var(--accent-2); cursor: pointer;
+  font-size: 0.82rem; font-weight: 600; padding: 0; text-decoration: none;
+}
+.link-btn:hover { text-decoration: underline; }
+.link-btn.danger { color: var(--err-fg); }
 "#;
