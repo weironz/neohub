@@ -56,6 +56,24 @@ impl FileSort {
     }
 }
 
+/// Active tab on the repository detail page (MatrixHub-style: Model Intro / Files).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DetailTab {
+    #[default]
+    Intro,
+    Files,
+}
+
+impl DetailTab {
+    fn button_class(self, active: Self) -> &'static str {
+        if self == active {
+            "detail-tab active"
+        } else {
+            "detail-tab"
+        }
+    }
+}
+
 /// Case-insensitive substring filter over file paths. Empty query keeps all rows.
 fn filter_files<'a>(
     files: impl IntoIterator<Item = &'a RepoFileDto>,
@@ -170,6 +188,7 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
     let mut visible_count = use_signal(|| FILE_PAGE_SIZE);
     let mut current_dir = use_signal(String::new);
     let mut use_model_open = use_signal(|| false);
+    let mut active_tab = use_signal(|| DetailTab::Intro);
     let rt_c = repo_type.clone();
     let ns_c = ns.clone();
     let repo_c = repo.clone();
@@ -206,6 +225,7 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                 let meta = &r.model_meta;
                 let repo_id = r.id.to_string();
                 let is_pinned = r.is_pinned;
+                let updated_label = r.updated_at.format("%Y-%m-%d %H:%M UTC").to_string();
                 let ns_btn = ns.clone();
                 let repo_btn = repo.clone();
                 let rt_btn = repo_type.clone();
@@ -302,8 +322,47 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                         }
                     }
 
-                    if meta.format.is_some() || meta.recommended_vram_gb.is_some() {
-                        div { class: "card",
+                    div { class: "detail-meta",
+                        span {
+                            "{t(lang, \"所属项目\", \"Project\")}: "
+                            b { "{r.project_name}" }
+                        }
+                        span {
+                            "{t(lang, \"仓库大小\", \"Repo size\")}: "
+                            b { "{format_bytes(r.total_size_bytes.max(0) as u64)}" }
+                        }
+                        span {
+                            "{t(lang, \"更新时间\", \"Updated\")}: "
+                            b { "{updated_label}" }
+                        }
+                    }
+                    div { class: "detail-tabs", role: "tablist",
+                        "aria-label": t(lang, "模型详情分区", "Model detail sections"),
+                        button {
+                            class: active_tab().button_class(DetailTab::Intro),
+                            r#type: "button",
+                            role: "tab",
+                            "aria-selected": if active_tab() == DetailTab::Intro { "true" } else { "false" },
+                            onclick: move |_| active_tab.set(DetailTab::Intro),
+                            "{t(lang, \"模型介绍\", \"Model Intro\")}"
+                        }
+                        button {
+                            class: active_tab().button_class(DetailTab::Files),
+                            r#type: "button",
+                            role: "tab",
+                            "aria-selected": if active_tab() == DetailTab::Files { "true" } else { "false" },
+                            onclick: move |_| active_tab.set(DetailTab::Files),
+                            "{t(lang, \"模型文件\", \"Files\")} ({detail.files.len()})"
+                        }
+                    }
+
+                    match active_tab() {
+                        DetailTab::Intro => rsx! {
+                            if let Some(desc) = r.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                                div { class: "card", p { style: "margin: 0;", "{desc}" } }
+                            }
+                            if meta.format.is_some() || meta.recommended_vram_gb.is_some() {
+                                div { class: "card",
                             h3 { style: "margin-top:0;", "{t(lang, \"硬件与张量画像\", \"Hardware & Tensor Profile\")}" }
                             div { class: "grid-4",
                                 div {
@@ -332,7 +391,19 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                             }
                         }
                     }
-
+                            if let Some(html) = &detail.readme_html {
+                                div { class: "card md-body",
+                                    h3 { style: "margin-top:0;", "{t(lang, \"模型介绍 (README.md)\", \"Model Card (README.md)\")}" }
+                                    div { dangerous_inner_html: "{html}" }
+                                }
+                            } else {
+                                div { class: "card",
+                                    h3 { style: "margin-top:0;", "{t(lang, \"模型介绍\", \"Model Intro\")}" }
+                                    div { class: "detail-empty", "{t(lang, \"该仓库暂无 README.md 模型介绍。\", \"No README.md model card in this repository yet.\")}" }
+                                }
+                            }
+                        },
+                        DetailTab::Files => rsx! {
                     div { class: "card",
                         h3 { style: "margin-top:0;", "{t(lang, \"文件列表\", \"Files\")} ({detail.files.len()})" }
                         div { class: "row crumb-bar", style: "margin-bottom: 12px;",
@@ -458,12 +529,7 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
                             }
                         }
                     }
-
-                    if let Some(html) = &detail.readme_html {
-                        div { class: "card md-body",
-                            h3 { style: "margin-top:0;", "{t(lang, \"模型卡片 (README.md)\", \"Model Card (README.md)\")}" }
-                            div { dangerous_inner_html: "{html}" }
-                        }
+                        },
                     }
                 }
             }
@@ -492,6 +558,20 @@ mod tests {
             file("sub/dir/tokenizer.json", 500),
             file("readme.md", 300),
         ]
+    }
+
+    #[test]
+    fn detail_tab_defaults_to_intro_and_marks_active() {
+        assert_eq!(DetailTab::default(), DetailTab::Intro);
+        assert_eq!(
+            DetailTab::Intro.button_class(DetailTab::Intro),
+            "detail-tab active"
+        );
+        assert_eq!(DetailTab::Files.button_class(DetailTab::Intro), "detail-tab");
+        assert_eq!(
+            DetailTab::Files.button_class(DetailTab::Files),
+            "detail-tab active"
+        );
     }
 
     #[test]

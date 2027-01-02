@@ -429,8 +429,13 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 
 /* === v0.0.5 UI pass === */
 
-/* --- table horizontal scroll --- */
-.table-wrap { overflow-x: auto; }
+/* --- table scroll: horizontal + capped vertical scroll with sticky header --- */
+.table-wrap { overflow: auto; max-height: 68vh; }
+.table-wrap thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
 .table-wrap td.mono { word-break: break-all; }
 
 /* --- skeleton placeholders --- */
@@ -660,4 +665,27 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
   gap: 8px; font-size: 12px; align-items: center;
 }
 .detail-event-ts { color: var(--muted); }
+
+/* === Model detail: meta line + MatrixHub-style underline tabs === */
+.detail-meta {
+  display: flex; flex-wrap: wrap; gap: 4px 18px;
+  color: var(--muted); font-size: 0.84rem; margin: 8px 0 14px;
+}
+.detail-meta b { color: var(--text); font-weight: 600; }
+.detail-tabs {
+  display: flex; align-items: center; gap: 2px;
+  border-bottom: 1px solid var(--border); margin: 0 0 16px;
+  overflow-x: auto;
+}
+.detail-tab {
+  appearance: none; border: none; background: transparent; cursor: pointer;
+  padding: 9px 14px; margin-bottom: -1px;
+  color: var(--muted); font-size: 0.92rem; font-weight: 600;
+  border-bottom: 2px solid transparent; white-space: nowrap;
+  border-radius: 6px 6px 0 0;
+}
+.detail-tab:hover { color: var(--text); }
+.detail-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.detail-tab.active { color: var(--heading); border-bottom-color: var(--accent); }
+.detail-empty { color: var(--muted); font-size: 0.9rem; padding: 8px 0; }
 "#;
