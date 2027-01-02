@@ -521,21 +521,64 @@ pub async fn fetch_projects() -> Result<Vec<Project>, ServerFnError> {
     }
 }
 
-#[get("/api/ui/audit?action")]
-pub async fn fetch_audit_events(action: Option<String>) -> Result<Vec<AuditEvent>, ServerFnError> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditPageDto {
+    pub items: Vec<AuditEvent>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+}
+
+#[cfg(any(feature = "server", test))]
+pub(crate) fn normalize_audit_page(page: Option<i64>, page_size: Option<i64>) -> (i64, i64) {
+    (
+        page.unwrap_or(1).max(1),
+        page_size.unwrap_or(50).clamp(1, 200),
+    )
+}
+
+#[get("/api/ui/audit?action&project&page&page_size")]
+pub async fn fetch_audit_events(
+    action: Option<String>,
+    project: Option<String>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+) -> Result<AuditPageDto, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        ctx.state
+        let (page, page_size) = normalize_audit_page(page, page_size);
+        let (items, total) = ctx
+            .state
             .db
             .audit()
-            .list(action.as_deref(), None, 100)
+            .list_page(action.as_deref(), project.as_deref(), page, page_size)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(AuditPageDto {
+            items,
+            total,
+            page,
+            page_size,
+        })
     }
     #[cfg(not(feature = "server"))]
     {
+        let _ = (action, project, page, page_size);
         unreachable!()
+    }
+}
+
+#[cfg(test)]
+mod audit_page_tests {
+    use super::normalize_audit_page;
+
+    #[test]
+    fn audit_page_defaults_and_clamps() {
+        assert_eq!(normalize_audit_page(None, None), (1, 50));
+        assert_eq!(normalize_audit_page(Some(0), Some(0)), (1, 1));
+        assert_eq!(normalize_audit_page(Some(-3), Some(999)), (1, 200));
+        assert_eq!(normalize_audit_page(Some(4), Some(100)), (4, 100));
     }
 }
 

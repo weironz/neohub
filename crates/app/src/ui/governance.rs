@@ -307,26 +307,110 @@ pub fn TokensPage() -> Element {
 #[component]
 pub fn AuditPage() -> Element {
     let lang = use_lang();
-    let mut filter = use_signal(String::new);
-    let events_res = use_resource(move || {
-        let f = filter();
-        async move { fetch_audit_events((!f.is_empty()).then_some(f)).await }
+    let mut action_input = use_signal(String::new);
+    let mut project_input = use_signal(String::new);
+    let mut action_filter = use_signal(String::new);
+    let mut project_filter = use_signal(String::new);
+    let mut action_gen = use_signal(|| 0u64);
+    let mut project_gen = use_signal(|| 0u64);
+    let mut page = use_signal(|| 1i64);
+    let mut page_size = use_signal(|| 50i64);
+
+    // 300ms debounce with generation counters so stale delayed tasks are dropped.
+    use_effect(move || {
+        let val = action_input();
+        let my_gen = *action_gen.peek() + 1;
+        action_gen.set(my_gen);
+        spawn(async move {
+            timer_sleep(Duration::from_millis(300)).await;
+            if action_gen() == my_gen && *action_filter.peek() != val {
+                action_filter.set(val);
+                page.set(1);
+            }
+        });
     });
+    use_effect(move || {
+        let val = project_input();
+        let my_gen = *project_gen.peek() + 1;
+        project_gen.set(my_gen);
+        spawn(async move {
+            timer_sleep(Duration::from_millis(300)).await;
+            if project_gen() == my_gen && *project_filter.peek() != val {
+                project_filter.set(val);
+                page.set(1);
+            }
+        });
+    });
+
+    let mut events_res = use_resource(move || {
+        let a = action_filter();
+        let p = project_filter();
+        let pg = page();
+        let ps = page_size();
+        async move {
+            fetch_audit_events(
+                (!a.trim().is_empty()).then_some(a),
+                (!p.trim().is_empty()).then_some(p),
+                Some(pg),
+                Some(ps),
+            )
+            .await
+        }
+    });
+
+    let (total, effective_ps) = match &*events_res.read_unchecked() {
+        Some(Ok(dto)) => (dto.total.max(0), dto.page_size.max(1)),
+        _ => (0, page_size().max(1)),
+    };
+    let pages = ((total + effective_ps - 1) / effective_ps).max(1);
+    let cur_page = page();
+    let can_prev = cur_page > 1 && events_res.read_unchecked().is_some();
+    let can_next = cur_page * effective_ps < total && events_res.read_unchecked().is_some();
+
     rsx! {
-        div { class: "row", style: "justify-content: space-between; margin-bottom: 16px;",
+        div { class: "row", style: "justify-content: space-between; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;",
             div {
                 h1 { class: "page-title", "{t(lang, \"审计日志\", \"Audit Logs\")}" }
                 p { class: "page-sub", style: "margin-bottom:0;", "{t(lang, \"仓库访问、LFS 上传、账号与权限变更及拒绝记录\", \"Repository access, LFS pushes, account/RBAC changes, and denied attempts\")}" }
             }
-            input {
-                class: "input",
-                "aria-label": t(lang, "按动作过滤审计日志", "Filter audit logs by action"),
-                placeholder: t(lang, "按动作过滤（如 repo.pull）", "Filter action (e.g. repo.pull)"),
-                value: "{filter}",
-                oninput: move |e| filter.set(e.value()),
+            div { class: "row", style: "flex-wrap: wrap; gap: 8px;",
+                input {
+                    class: "input",
+                    "aria-label": t(lang, "按动作前缀过滤审计日志", "Filter audit logs by action prefix"),
+                    placeholder: t(lang, "动作前缀（如 repo.pull）", "Action prefix (e.g. repo.pull)"),
+                    value: "{action_input}",
+                    oninput: move |e| action_input.set(e.value()),
+                }
+                input {
+                    class: "input",
+                    "aria-label": t(lang, "按项目或仓库过滤审计日志", "Filter audit logs by project or repo"),
+                    placeholder: t(lang, "项目/仓库前缀", "Project/repo prefix"),
+                    value: "{project_input}",
+                    oninput: move |e| project_input.set(e.value()),
+                }
+                select {
+                    class: "input",
+                    style: "width: auto;",
+                    "aria-label": t(lang, "每页条数", "Rows per page"),
+                    value: "{page_size}",
+                    onchange: move |e| {
+                        if let Ok(v) = e.value().parse::<i64>() {
+                            page_size.set(v);
+                            page.set(1);
+                        }
+                    },
+                    option { value: "20", "20" }
+                    option { value: "50", "50" }
+                    option { value: "100", "100" }
+                }
+                button {
+                    class: "btn btn-sm",
+                    onclick: move |_| events_res.restart(),
+                    "{t(lang, \"刷新\", \"Refresh\")}"
+                }
             }
         }
-        div { class: "card",
+        div { class: "card", role: "status",
             match &*events_res.read_unchecked() {
                 None => rsx! {
                     div { class: "skeleton",
@@ -337,8 +421,8 @@ pub fn AuditPage() -> Element {
                     }
                 },
                 Some(Err(e)) => rsx! { div { class: "badge badge-err", "{t(lang, \"错误\", \"Error\")}: {e}" } },
-                Some(Ok(list)) if list.is_empty() => rsx! { div { class: "kpi-meta", "{t(lang, \"暂无审计记录。\", \"No audit events recorded yet.\")}" } },
-                Some(Ok(list)) => rsx! {
+                Some(Ok(dto)) if dto.items.is_empty() => rsx! { div { class: "kpi-meta", "{t(lang, \"暂无审计记录。\", \"No audit events recorded yet.\")}" } },
+                Some(Ok(dto)) => rsx! {
                     div { class: "table-wrap",
                     table {
                         thead {
@@ -352,7 +436,7 @@ pub fn AuditPage() -> Element {
                             }
                         }
                         tbody {
-                            for ev in list.iter() {
+                            for ev in dto.items.iter() {
                                 {
                                     let ts = ev.created_at.format("%Y-%m-%d %H:%M:%S").to_string();
                                     let repo_lbl = format!(
@@ -377,6 +461,25 @@ pub fn AuditPage() -> Element {
                         }
                     }
                     }
+                }
+            }
+        }
+        div { class: "row", style: "justify-content: space-between; margin-top: 12px; flex-wrap: wrap; gap: 8px;",
+            div { class: "kpi-meta",
+                "{t(lang, \"第 \", \"Page \")}{cur_page}{t(lang, \" / \", \" of \")}{pages}{t(lang, \" 页 · 共 \", \" · \")}{total}{t(lang, \" 条\", \" total\")}"
+            }
+            div { class: "row", style: "gap: 8px;",
+                button {
+                    class: "btn btn-sm",
+                    disabled: !can_prev,
+                    onclick: move |_| page.set((page() - 1).max(1)),
+                    "{t(lang, \"上一页\", \"Prev\")}"
+                }
+                button {
+                    class: "btn btn-sm",
+                    disabled: !can_next,
+                    onclick: move |_| page.set(page() + 1),
+                    "{t(lang, \"下一页\", \"Next\")}"
                 }
             }
         }

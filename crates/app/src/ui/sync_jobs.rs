@@ -610,8 +610,8 @@ pub fn SyncJobsPage() -> Element {
                                                                             });
                                                                         let mut cache = audit_cache;
                                                                         spawn(async move {
-                                                                            let state = match fetch_audit_events(None).await {
-                                                                                Ok(evts) => JobAuditState::Loaded(evts),
+                                                                            let state = match fetch_audit_events(Some("repo.".into()), None, Some(1), Some(50)).await {
+                                                                                Ok(dto) => JobAuditState::Loaded(dto.items),
                                                                                 Err(e) => JobAuditState::Failed(e.to_string()),
                                                                             };
                                                                             cache.with_mut(|m| {
