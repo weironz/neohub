@@ -607,7 +607,7 @@ pub async fn create_repo_rpc(input: CreateRepoUiInput) -> Result<Repository, Ser
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
 
-        let actor = current_actor_username(&ctx).await;
+        let actor = current_actor_username(ctx).await;
         let init_oid = ui_commit_oid(&format!(
             "init:{}:{}",
             repo.id,
@@ -684,7 +684,7 @@ pub async fn delete_repo_rpc(
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?
             .ok_or_else(|| ServerFnError::new(format!("repository not found: {ns}/{repo}")))?;
-        let actor = current_actor_username(&ctx).await;
+        let actor = current_actor_username(ctx).await;
         let deleted = ctx
             .state
             .db
@@ -1433,7 +1433,7 @@ pub async fn change_own_password_rpc(input: ChangePasswordInput) -> Result<(), S
     }
 }
 
-/// ── Self-service profile (per-user scoped, no admin required) ──
+// ── Self-service profile (per-user scoped, no admin required) ──
 
 #[cfg(feature = "server")]
 fn compute_expires_at(days: Option<u64>) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -1496,7 +1496,7 @@ pub async fn my_tokens() -> Result<Vec<MyTokenDto>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let (_, _, user_id) = current_db_user_id(ctx).await?;
         let tokens = ctx
             .state
             .db
@@ -1531,7 +1531,7 @@ pub async fn create_my_token(
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let (_, _, user_id) = current_db_user_id(ctx).await?;
         let name = input.name.trim();
         if name.is_empty() {
             return Err(ServerFnError::new("token name cannot be empty"));
@@ -1585,7 +1585,7 @@ pub async fn revoke_my_token(token_id: String) -> Result<bool, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let (_, _, user_id) = current_db_user_id(ctx).await?;
         let id = Uuid::parse_str(&token_id).map_err(|e| ServerFnError::new(e.to_string()))?;
         // Ownership check: users may only revoke their own tokens.
         let rec = ctx
@@ -1632,7 +1632,7 @@ pub async fn my_recent_events() -> Result<Vec<MyEventDto>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let ctx = get_ctx()?;
-        let (_, _, user_id) = current_db_user_id(&ctx).await?;
+        let (_, _, user_id) = current_db_user_id(ctx).await?;
         // Limitation: AuditStore::list has no actor_user_id filter, so we scan
         // the most recent 500 events and filter client-side of the query.
         let all = ctx

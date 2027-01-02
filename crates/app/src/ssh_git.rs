@@ -433,19 +433,17 @@ async fn resolve_repo_dir(
         .await?
         .ok_or_else(|| NeoHubError::NotFound("project not found".into()))?;
     let is_public = project.visibility == ProjectVisibility::Public && !repo.is_private;
-    if !is_public {
-        if !user.is_sys_admin {
-            let member = state
-                .db
-                .projects()
-                .get_member_role(project.id, user.user_id)
-                .await?
-                .is_some();
-            if !member {
-                return Err(NeoHubError::Forbidden(
-                    "not authorized to read private repository".into(),
-                ));
-            }
+    if !is_public && !user.is_sys_admin {
+        let member = state
+            .db
+            .projects()
+            .get_member_role(project.id, user.user_id)
+            .await?
+            .is_some();
+        if !member {
+            return Err(NeoHubError::Forbidden(
+                "not authorized to read private repository".into(),
+            ));
         }
     }
     let snapshot = git_store::materialize_git_repo(state, ns, repo_name, "").await?;
@@ -905,12 +903,9 @@ mod tests {
             name.to_string(),
             format!(r"C:\Windows\System32\OpenSSH\{name}.exe"),
         ];
-        for cand in candidates {
-            if std::process::Command::new(&cand).arg("-V").output().is_ok() {
-                return Some(cand);
-            }
-        }
-        None
+        candidates
+            .into_iter()
+            .find(|cand| std::process::Command::new(cand).arg("-V").output().is_ok())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

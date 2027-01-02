@@ -1001,7 +1001,7 @@ mod tests {
     fn format_gib_zero_negative_and_boundaries() {
         assert_eq!(format_gib(0), "0.0 GiB");
         assert_eq!(format_gib(-100), "0.0 GiB");
-        assert_eq!(format_gib(1073_741_824), "1.0 GiB"); // exactly 1 GiB
+        assert_eq!(format_gib(1_073_741_824), "1.0 GiB"); // exactly 1 GiB
         assert_eq!(format_gib(536_870_912), "0.5 GiB"); // half a GiB
         assert_eq!(
             format_gib(132 * 1024 * 1024 * 1024 + 614_978_032),

@@ -423,7 +423,7 @@ fn cron_field_matches(field: &str, value: u32, min: u32, max: u32) -> bool {
         } else {
             continue;
         };
-        if value >= lo && value <= hi && (value - lo) % step == 0 {
+        if value >= lo && value <= hi && (value - lo).is_multiple_of(step) {
             return true;
         }
     }
@@ -563,6 +563,7 @@ pub(crate) fn resource_matches(pattern: Option<&str>, project: &str, repo: &str)
 
 // ─────────────────────────── executor ───────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn enqueue_job_payload(
     project: &str,
     repo: &str,
@@ -1509,8 +1510,8 @@ mod tests {
         assert_eq!(input.source_registry_id, None);
         assert_eq!(input.target_project_name.as_deref(), Some("remote-proj"));
         assert_eq!(input.resource_name, None);
-        assert_eq!(input.is_overwrite, false);
-        assert_eq!(input.is_disabled, false);
+        assert!(!input.is_overwrite);
+        assert!(!input.is_disabled);
 
         let mut missing_tgt = base.clone();
         missing_tgt["target_registry_id"] = serde_json::json!(null);

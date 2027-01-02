@@ -105,13 +105,11 @@ fn filter_files<'a>(
 }
 
 /// Sort filtered rows; `DefaultOrder` preserves the upstream listing order.
-fn sort_files<'a>(mut files: Vec<&'a RepoFileDto>, sort: FileSort) -> Vec<&'a RepoFileDto> {
+fn sort_files(mut files: Vec<&RepoFileDto>, sort: FileSort) -> Vec<&RepoFileDto> {
     match sort {
         FileSort::DefaultOrder => {}
         FileSort::SizeDesc => files.sort_by_key(|f| std::cmp::Reverse(f.size_bytes)),
-        FileSort::NameAsc => {
-            files.sort_by(|a, b| a.file_path.to_lowercase().cmp(&b.file_path.to_lowercase()))
-        }
+        FileSort::NameAsc => files.sort_by_key(|a| a.file_path.to_lowercase()),
     }
     files
 }
