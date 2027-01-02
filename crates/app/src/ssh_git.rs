@@ -80,6 +80,10 @@ pub fn parse_git_upload_pack_cmd(command: &str) -> Option<(String, String)> {
         arg
     };
 
+    // `ssh://git@host[:port]/ns/repo` URLs make OpenSSH send an absolute path
+    // `git-upload-pack '/ns/repo'`; strip a single leading slash like GitHub/GitLab
+    // do (`//ns/repo` stays invalid because ns would be empty).
+    let path = path.strip_prefix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
     let (ns, repo) = path.split_once('/')?;
     if !valid_repo_segment(ns) || !valid_repo_segment(repo) {
@@ -624,24 +628,30 @@ impl Handler for SshHandler {
     ) -> Result<(), Self::Error> {
         let command = std::str::from_utf8(data).unwrap_or("");
         let parsed = parse_git_upload_pack_cmd(command);
+        let is_push = command.trim_start().starts_with("git-receive-pack");
+        let reject_msg = if is_push {
+            PUSH_REJECTED_MSG
+        } else {
+            "unsupported command or access denied over SSH\n"
+        };
         let Some(user) = self.authed_user.clone() else {
-            Self::reject_exec(channel, session, PUSH_REJECTED_MSG)?;
+            Self::reject_exec(channel, session, reject_msg)?;
             return Ok(());
         };
         let can_exec = self.channels.get(&channel).is_some_and(|s| !s.exec_started);
         if !can_exec || parsed.is_none() {
-            Self::reject_exec(channel, session, PUSH_REJECTED_MSG)?;
+            Self::reject_exec(channel, session, reject_msg)?;
             return Ok(());
         }
         let Some((ns, repo_name)) = parsed else {
             return Ok(());
         };
         let Some(state) = self.channels.get_mut(&channel) else {
-            Self::reject_exec(channel, session, PUSH_REJECTED_MSG)?;
+            Self::reject_exec(channel, session, reject_msg)?;
             return Ok(());
         };
         let Some(stdin_rx) = state.stdin_rx.take() else {
-            Self::reject_exec(channel, session, PUSH_REJECTED_MSG)?;
+            Self::reject_exec(channel, session, reject_msg)?;
             return Ok(());
         };
         state.exec_started = true;
@@ -802,10 +812,29 @@ mod tests {
             parse_git_upload_pack_cmd("git-upload-pack alice/model_1"),
             Some(("alice".into(), "model_1".into()))
         );
+        // Regression: `git clone ssh://git@host:2222/alice/model-1` sends
+        // `git-upload-pack '/alice/model-1'` with a leading slash.
         assert_eq!(
             parse_git_upload_pack_cmd("git-upload-pack '/alice/model-1'"),
+            Some(("alice".into(), "model-1".into()))
+        );
+        assert_eq!(
+            parse_git_upload_pack_cmd(
+                "git-upload-pack '/meta-models/Muse-Glimmer-1.5-30B-NVFP4'"
+            ),
+            Some(("meta-models".into(), "Muse-Glimmer-1.5-30B-NVFP4".into()))
+        );
+        assert_eq!(
+            parse_git_upload_pack_cmd("git-upload-pack '//alice/model-1'"),
             None,
-            "leading slash in path must be rejected"
+            "double leading slash must be rejected"
+        );
+        // Leading slash is only a namespace separator (DB lookup, never host fs):
+        // `/etc/passwd` means namespace `etc` repo `passwd`, which 404s unless such
+        // a repository exists in NeoHub.
+        assert_eq!(
+            parse_git_upload_pack_cmd("git-upload-pack /etc/passwd"),
+            Some(("etc".into(), "passwd".into()))
         );
     }
 
@@ -825,7 +854,7 @@ mod tests {
             "git-upload-pack ns/repo|id",
             "git-upload-pack ns/repo&a",
             "git-upload-pack a//b",
-            "git-upload-pack /etc/passwd",
+            "git-upload-pack /../etc/passwd",
             "git-upload-pack ../repo",
             "git-upload-pack ns/../repo",
             "git-upload-pack -ns/repo",
@@ -1076,9 +1105,37 @@ mod tests {
             "git push over SSH must be rejected"
         );
         assert!(
-            String::from_utf8_lossy(&push_out.stderr).contains("push is not supported over SSH"),
-            "expected push rejection message, got: {}",
-            String::from_utf8_lossy(&push_out.stderr)
+            String::from_utf8_lossy(&push_out.stderr).contains("push is not supported over SSH")
+        );
+
+        // `ssh://` URL form sends `git-upload-pack '/acme/demo.git'` (leading slash).
+        let clone_ssh_url_dir = tmp.path().join("clone_ssh_url");
+        let url_out = tokio::time::timeout(
+            Duration::from_secs(40),
+            tokio::process::Command::new("git")
+                .args([
+                    "clone",
+                    &format!("ssh://git@127.0.0.1:{port}/acme/demo.git"),
+                ])
+                .arg(&clone_ssh_url_dir)
+                .env("GIT_SSH_COMMAND", make_ssh_cmd(&key1))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output(),
+        )
+        .await
+        .expect("git ssh:// clone timed out")
+        .expect("spawn git ssh:// clone");
+        assert!(
+            url_out.status.success(),
+            "ssh:// URL git clone over SSH failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&url_out.stdout),
+            String::from_utf8_lossy(&url_out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone_ssh_url_dir.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "hello over ssh\n"
         );
 
         // Unauthorized key must be rejected by publickey auth.
