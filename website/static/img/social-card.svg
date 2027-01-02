@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#0d1117"/>
+  <rect x="0" y="0" width="1200" height="6" fill="#38bdf8"/>
+  <rect x="96" y="150" width="96" height="96" rx="22" fill="#161b22"/>
+  <path d="M126 222V174l36 48v-48" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="220" y="224" font-family="Inter, system-ui, sans-serif" font-size="82" font-weight="800" fill="#f8fafc">NeoHub</text>
+  <text x="96" y="340" font-family="Inter, system-ui, sans-serif" font-size="38" font-weight="600" fill="#38bdf8">开源 AI 模型权重中心与内网分发缓存引擎</text>
+  <text x="96" y="410" font-family="Inter, system-ui, sans-serif" font-size="26" fill="#94a3b8">100% Pure Rust · 单二进制 · HF 协议兼容 · CAS 去重 + Singleflight</text>
+</svg>

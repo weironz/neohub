@@ -1,0 +1,12 @@
+services:
+  neohub-website:
+    build:
+      context: .
+      args:
+        NEOHUB_SITE_URL: ${NEOHUB_SITE_URL:-https://neohub.example.org}
+        NEOHUB_BASE_URL: ${NEOHUB_BASE_URL:-/}
+    image: ${NEOHUB_WEBSITE_IMAGE:-neohub-website:local}
+    container_name: neohub-website
+    ports:
+      - "${NEOHUB_WEBSITE_PORT:-8081}:80"
+    restart: unless-stopped
