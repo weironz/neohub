@@ -10,6 +10,8 @@ mod metrics;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
+mod ssh_git;
+#[cfg(feature = "server")]
 mod web_auth;
 
 #[cfg(feature = "server")]

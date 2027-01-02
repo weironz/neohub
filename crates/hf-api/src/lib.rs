@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod git_http;
+pub mod git_store;
 pub mod lfs;
 pub mod metadata;
 pub mod resolve;

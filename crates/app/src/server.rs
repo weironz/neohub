@@ -123,6 +123,9 @@ pub async fn run_server(cfg: NeoHubConfig) -> Result<()> {
         let _ = sd_tx.send(true);
     });
 
+    // Optional read-only Git over SSH background listener (NEOHUB_SSH_ENABLED).
+    crate::ssh_git::maybe_spawn_ssh_server(&state, sd_rx.clone());
+
     if cfg.server.data_listen == cfg.server.admin_listen {
         let app: Router<()> = build_ui()
             .merge(health_route())

@@ -66,6 +66,28 @@ pub(crate) fn format_ts_short(s: &str) -> String {
     s.chars().take(19).collect()
 }
 
+/// Self-service SSH key entry returned by `GET /api/v1/self/ssh-keys`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SshKeyItem {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    pub public_key: String,
+    pub created_at: String,
+}
+
+async fn ssh_keys_rest<T: serde::de::DeserializeOwned>(
+    req: dioxus_fullstack::reqwest::RequestBuilder,
+) -> Result<T, String> {
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {text}"));
+    }
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
 #[component]
 pub fn ProfilePage() -> Element {
     let lang = use_lang();
@@ -88,6 +110,30 @@ pub fn ProfilePage() -> Element {
 
     // ---- my recent activity ----
     let events_res = use_resource(my_recent_events);
+
+    // ---- my SSH public keys (client-only fetch via same-origin session cookie) ----
+    let mut ssh_keys: Signal<Option<Result<Vec<SshKeyItem>, String>>> = use_signal(|| None);
+    let mut ssh_refresh = use_signal(|| 0u32);
+    let mut ssh_name = use_signal(String::new);
+    let mut ssh_pubkey = use_signal(String::new);
+    let mut ssh_submitting = use_signal(|| false);
+    let mut ssh_msg = use_signal(String::new);
+    let mut ssh_is_err = use_signal(|| false);
+    let mut ssh_confirm_delete = use_signal(|| Option::<String>::None);
+
+    use_effect(move || {
+        let _ = ssh_refresh();
+        spawn(async move {
+            if !cfg!(target_arch = "wasm32") {
+                return;
+            }
+            let client = dioxus_fullstack::reqwest::Client::new();
+            let res: Result<Vec<SshKeyItem>, String> =
+                ssh_keys_rest(client.get("/api/v1/self/ssh-keys")).await;
+            ssh_keys.set(Some(res));
+            ssh_confirm_delete.set(None);
+        });
+    });
 
     let scope_label = |key: &'static str| -> String {
         match key {
@@ -414,6 +460,184 @@ pub fn ProfilePage() -> Element {
                                                 td { class: "mono", "{repo_txt}" }
                                                 td { span { class: "{status_cls}", "{ev.status_code}" } }
                                                 td { class: "mono", "{stats}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+
+        // ---- my SSH public keys ----
+        div { class: "card",
+            h3 { style: "margin-top: 0;", "{t(lang, \"SSH 公钥\", \"SSH Keys\")}" }
+            p { class: "kpi-meta", style: "margin: 0 0 12px;",
+                "{t(lang, \"绑定 OpenSSH 公钥后可通过只读 Git over SSH 克隆仓库。在终端运行 ssh-keygen -t ed25519 -C \\\"you@example.com\\\" 生成密钥对，粘贴 .pub 公钥内容。\", \"Bind an OpenSSH public key to clone repositories over read-only Git over SSH. Generate one with ssh-keygen -t ed25519 -C \\\"you@example.com\\\" and paste the .pub contents.\")}"
+            }
+            form {
+                onsubmit: move |evt| {
+                    evt.prevent_default();
+                    if ssh_submitting() {
+                        return;
+                    }
+                    let pk_text = ssh_pubkey().trim().to_string();
+                    if pk_text.is_empty() {
+                        ssh_is_err.set(true);
+                        ssh_msg.set(t(lang, "请填写公钥内容", "Public key cannot be empty").to_string());
+                        return;
+                    }
+                    ssh_submitting.set(true);
+                    ssh_msg.set(String::new());
+                    let body = serde_json::json!({
+                        "name": ssh_name().trim(),
+                        "public_key": pk_text,
+                    });
+                    spawn(async move {
+                        let client = dioxus_fullstack::reqwest::Client::new();
+                        match ssh_keys_rest::<SshKeyItem>(client.post("/api/v1/self/ssh-keys").json(&body)).await {
+                            Ok(_) => {
+                                ssh_is_err.set(false);
+                                ssh_msg.set(t(lang, "SSH 公钥已添加", "SSH key added").to_string());
+                                ssh_name.set(String::new());
+                                ssh_pubkey.set(String::new());
+                                ssh_refresh.set(ssh_refresh() + 1);
+                            }
+                            Err(e) => {
+                                ssh_is_err.set(true);
+                                ssh_msg.set(e.to_string());
+                            }
+                        }
+                        ssh_submitting.set(false);
+                    });
+                },
+                div { class: "form-grid",
+                    div {
+                        label { class: "kpi-label", r#for: "my-ssh-key-name", "{t(lang, \"密钥备注名称\", \"Key Name\")}" }
+                        input {
+                            id: "my-ssh-key-name",
+                            class: "input",
+                            style: "width: 100%;",
+                            placeholder: t(lang, "如 laptop", "e.g. laptop"),
+                            value: "{ssh_name}",
+                            oninput: move |e| ssh_name.set(e.value()),
+                        }
+                    }
+                    div { style: "grid-column: 1 / -1;",
+                        label { class: "kpi-label", r#for: "my-ssh-key-pub", "{t(lang, \"OpenSSH 公钥\", \"OpenSSH Public Key\")}" }
+                        textarea {
+                            id: "my-ssh-key-pub",
+                            class: "input mono",
+                            style: "width: 100%; min-height: 72px; box-sizing: border-box;",
+                            placeholder: "ssh-ed25519 AAAA...",
+                            value: "{ssh_pubkey}",
+                            oninput: move |e| ssh_pubkey.set(e.value()),
+                        }
+                    }
+                }
+                div { class: "row", style: "margin-top: 14px; flex-wrap: wrap;",
+                    button {
+                        r#type: "submit",
+                        class: "btn btn-primary",
+                        disabled: ssh_submitting(),
+                        if ssh_submitting() {
+                            "{t(lang, \"添加中...\", \"Adding...\")}"
+                        } else {
+                            "{t(lang, \"添加公钥\", \"Add SSH Key\")}"
+                        }
+                    }
+                    if !ssh_msg().is_empty() {
+                        span {
+                            class: if ssh_is_err() { "badge badge-err" } else { "badge badge-ok" },
+                            role: "status",
+                            "{ssh_msg}"
+                        }
+                    }
+                }
+            }
+            match &*ssh_keys.read_unchecked() {
+                None => rsx! {
+                    div { class: "skeleton", style: "margin-top: 12px;",
+                        div { class: "skeleton-line", style: "width: 40%;" }
+                        div { class: "skeleton-line", style: "width: 60%;" }
+                    }
+                },
+                Some(Err(e)) => rsx! {
+                    div { class: "badge badge-err", role: "status", style: "margin-top: 12px;", "{e}" }
+                },
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "kpi-meta", style: "margin-top: 12px;", "{t(lang, \"尚未绑定 SSH 公钥。\", \"No SSH keys added yet.\")}" }
+                },
+                Some(Ok(list)) => rsx! {
+                    div { class: "table-wrap", style: "margin-top: 12px;",
+                        table {
+                            thead {
+                                tr {
+                                    th { "{t(lang, \"名称\", \"Name\")}" }
+                                    th { "{t(lang, \"指纹\", \"Fingerprint\")}" }
+                                    th { "{t(lang, \"添加时间\", \"Created\")}" }
+                                    th { "{t(lang, \"操作\", \"Actions\")}" }
+                                }
+                            }
+                            tbody {
+                                for item in list.iter() {
+                                    {
+                                        let kid = item.id.clone();
+                                        let kid_confirm = item.id.clone();
+                                        let created_txt = format_ts_short(&item.created_at);
+                                        rsx! {
+                                            tr {
+                                                td { class: "mono", "{item.name}" }
+                                                td { class: "mono", style: "word-break: break-all;", "{item.fingerprint}" }
+                                                td { class: "mono", "{created_txt}" }
+                                                td {
+                                                    if ssh_confirm_delete() == Some(kid_confirm.clone()) {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn btn-sm btn-danger",
+                                                            onclick: move |_| {
+                                                                ssh_confirm_delete.set(None);
+                                                                let id = kid_confirm.clone();
+                                                                spawn(async move {
+                                                                    let client = dioxus_fullstack::reqwest::Client::new();
+                                                                    match ssh_keys_rest::<serde_json::Value>(
+                                                                        client.delete(format!("/api/v1/self/ssh-keys/{id}"))
+                                                                    ).await {
+                                                                        Ok(_) => {
+                                                                            ssh_is_err.set(false);
+                                                                            ssh_msg.set(t(lang, "SSH 公钥已删除", "SSH key deleted").to_string());
+                                                                            ssh_refresh.set(ssh_refresh() + 1);
+                                                                        }
+                                                                        Err(e) => {
+                                                                            ssh_is_err.set(true);
+                                                                            ssh_msg.set(e.to_string());
+                                                                        }
+                                                                    }
+                                                                });
+                                                            },
+                                                            "{t(lang, \"确认删除?\", \"Confirm delete?\")}"
+                                                        }
+                                                    } else {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn btn-sm btn-danger",
+                                                            onclick: move |_| {
+                                                                ssh_confirm_delete.set(Some(kid.clone()));
+                                                                let mut cc = ssh_confirm_delete;
+                                                                let id = kid.clone();
+                                                                spawn(async move {
+                                                                    timer_sleep(Duration::from_secs(4)).await;
+                                                                    if cc() == Some(id) {
+                                                                        cc.set(None);
+                                                                    }
+                                                                });
+                                                            },
+                                                            "{t(lang, \"删除\", \"Delete\")}"
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

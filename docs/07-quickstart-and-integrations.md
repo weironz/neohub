@@ -343,4 +343,45 @@ scrape_configs:
 
 ---
 
+## 六、Git 仓库访问（只读 clone / pull）
+
+NeoHub 数据面（默认 8080 端口）支持标准 Git Smart HTTP 只读协议（`git-upload-pack`），可直接使用原生 `git clone` / `git pull` 拉取模型或数据集快照，无需 Hugging Face SDK。
+
+### 6.1 大文件存储模式（Git LFS Pointer）
+
+- **大文件**：在合成的 Git commit 中以标准 **Git LFS v1 pointer** 保存，pointer 中的 `oid sha256` 即 NeoHub CAS 的内容 SHA-256，与 LFS 对象完全一致。
+- **权重分发**：若客户端已安装 `git-lfs` 且仓库包含对应 `.gitattributes` 规则，clone/pull 时会自动通过 NeoHub 已有的 Git LFS Batch API（带 HMAC 签名的下载 URL）下载真实大文件；未安装 `git-lfs` 或设置 `GIT_LFS_SKIP_SMUDGE=1` 时，工作区保留 pointer 文本文件。
+- **小文件**：非 LFS 文件（配置、tokenizer、README 等）以原始字节写入 Git 对象库并直接检出。
+- **只读与鉴权**：仅支持 `git-upload-pack`；`git push` / `git-receive-pack` 暂不支持（返回 403）。读权限复用 NeoHub 统一仓库鉴权（支持匿名公开读、Bearer Token 与 HTTP Basic `用户名:Token`），未认证访问私有仓库会返回 `401` 并携带 `WWW-Authenticate` 挑战头。
+
+### 6.2 HTTP 克隆示例
+
+公开仓库（推荐不带 `.git` 后缀的标准地址；带 `.git` 的 URL 服务端也会兼容剥除后缀）：
+
+```bash
+git clone http://<neohub-host>:8080/<ns>/<repo>
+```
+
+私有仓库（使用访问 Token 作为密码）：
+
+```bash
+git clone http://<user>:<token>@<neohub-host>:8080/<ns>/<repo>
+# 或使用 credential helper / 额外请求头，避免在 shell 历史中明文留存 token
+git -c http.extraHeader="Authorization: Bearer <token>" clone http://<neohub-host>:8080/<ns>/<repo>
+```
+
+未安装 `git-lfs` 时仅希望保留 LFS pointer（跳过自动下载权重）：
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 git clone http://<neohub-host>:8080/<ns>/<repo>
+```
+
+> 服务端缓存：Git bare 快照缓存在 CAS 目录下的 `git-cache/<repo_id>/<commit_oid>/`，同一上游 commit 多次克隆共享缓存，不会重复构造对象。运行镜像需包含 `git` 二进制（官方 Dockerfile 已在 runtime 阶段安装，也可用环境变量 `NEOHUB_GIT_BINARY` 指定自定义 git 路径）。
+
+### 6.3 SSH 访问
+
+除 HTTP 外，SSH 只读克隆由环境变量 `NEOHUB_SSH_ENABLED=1` 开启，默认监听端口 `2222`（详细密钥与启用配置见部署文档对应章节）。
+
+---
+
 **导航**：[返回文档中心](README.md) · [返回项目主页](../README.md)

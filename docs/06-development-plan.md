@@ -167,7 +167,7 @@ flowchart LR
 
 #### 按节奏排期的 backlog（借鉴点，暂不承诺排期）
 
-- [ ] **Git / Git LFS / SSH 协议访问仓库**（clone/pull/tag/push 模型仓库 + SSH key 管理）——缓议：需要 gitoxide 级协议实现与独立设计（pkt-line 协商 / packfile 生成 / LFS pointer 映射），HF 兼容 HTTP 数据面（resolve + LFS）已完整覆盖 `hf` CLI 与 vLLM/SGLang 客户端路径；启动前需先出设计文档。
+- [ ] **Git 仓库写访问（push）**：只读 `clone`/`pull`（Git smart HTTP + LFS pointer 物化 + russh SSH 服务端 + SSH 公钥自助管理）已交付；剩余 `git-receive-pack` / `git push` 写回 CAS 与新 revision 落库（需独立设计）。
 - [x] **Robot accounts**（面向 CI/自动化的机器账号，与用户身份解耦）：`users.is_robot` 迁移（0002 双方言）+ `/api/v1/admin/robots` REST + 治理页管理板块；robot token 强制 `nh_r_` 前缀、禁止 admin scope、无法密码登录；
 - [x] **终端用户自助 Profile 中心**（个人 access token 自助管理，弱化管理员依赖）：`/-/profile` 页 + `/api/ui/my/*` current-user 作用域 server fn（我的令牌 CRUD + 最近活动；SSH keys 随 Git 访问缓议）；
 - [x] **同步任务执行历史视图**：任务行内详情面板（时间线/相对时长/进度 GiB/payload 参数/关联审计事件懒加载）；

@@ -132,7 +132,9 @@ pub fn verify_session_from_headers(
     let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
     let payload: SessionPayload = serde_json::from_slice(&payload_bytes).ok()?;
 
-    if payload.exp <= Utc::now().timestamp() || !payload.a {
+    // Session identity is valid for any authenticated user; callers that
+    // require admin privilege check `is_admin` themselves (or use admin_router).
+    if payload.exp <= Utc::now().timestamp() {
         return None;
     }
 
@@ -643,6 +645,19 @@ mod tests {
             HeaderValue::from_str(&format!("{SESSION_COOKIE_NAME}={expired_tok}")).unwrap(),
         );
         assert!(verify_session_from_headers(&state, &exp_hdrs).is_none());
+    }
+
+    #[tokio::test]
+    async fn non_admin_session_cookie_is_accepted_and_marked_non_admin() {
+        let (state, _tmp) = test_state().await;
+        let sc = sign_session_cookie(&state, "viewer", false, true);
+        let pair = cookie_pair_from_set_cookie(&sc);
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::COOKIE, HeaderValue::from_str(&pair).unwrap());
+        let id = verify_session_from_headers(&state, &hdrs)
+            .expect("non-admin session cookie must verify");
+        assert_eq!(id.username, "viewer");
+        assert!(!id.is_admin);
     }
 
     #[tokio::test]

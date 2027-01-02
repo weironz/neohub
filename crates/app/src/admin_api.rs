@@ -89,6 +89,14 @@ pub fn admin_router(state: HfAppState) -> Router {
             "/api/v1/admin/robots/{id}/tokens/{token_id}",
             delete(handle_revoke_robot_token),
         )
+        .route(
+            "/api/v1/self/ssh-keys",
+            get(handle_list_my_ssh_keys).post(handle_create_my_ssh_key),
+        )
+        .route(
+            "/api/v1/self/ssh-keys/{id}",
+            delete(handle_delete_my_ssh_key),
+        )
         .with_state(state)
 }
 
@@ -1320,6 +1328,213 @@ async fn robot_summary(state: &HfAppState, robot: neohub_types::User) -> RobotAc
     }
 }
 
+// ── Self-service SSH public key management (session cookie auth) ──
+
+#[derive(Deserialize)]
+struct CreateSshKeyBody {
+    name: Option<String>,
+    public_key: String,
+}
+
+/// Verify a signed `neohub_session` cookie for any user (including non-admins).
+///
+/// Note: `web_auth::verify_session_from_headers` currently rejects payloads
+/// where `a` (`is_admin`) is false; self-service endpoints must work for
+/// non-admin users too, so verify the same HMAC-signed cookie format here.
+/// `is_admin` from the cookie is never trusted — identity comes only from `u`
+/// (username) and is looked up against active DB users.
+fn self_session_username(state: &HfAppState, headers: &HeaderMap) -> Option<String> {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+
+    let raw_cookie = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    let prefix = format!("{}=", crate::web_auth::SESSION_COOKIE_NAME);
+    let raw = raw_cookie
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix(&prefix))?;
+    let (payload_b64, sig_b64) = raw.split_once('.')?;
+    let sig_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(sig_b64)
+        .ok()?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"neohub-web-session-v1:");
+    hasher.update(state.config.auth.hmac_secret.as_bytes());
+    hasher.update(b":");
+    hasher.update(
+        state
+            .config
+            .auth
+            .admin_token
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes(),
+    );
+    let key = hasher.finalize();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).ok()?;
+    mac.update(payload_b64.as_bytes());
+    mac.verify_slice(&sig_bytes).ok()?;
+
+    let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).ok()?;
+    let exp = payload.get("exp")?.as_i64()?;
+    if exp <= chrono::Utc::now().timestamp() {
+        return None;
+    }
+    payload.get("u")?.as_str().map(str::to_string)
+}
+
+async fn require_session_user(
+    state: &HfAppState,
+    headers: &HeaderMap,
+) -> Result<neohub_types::User, Response> {
+    let username = self_session_username(state, headers).ok_or_else(|| {
+        hf_error_response(NeoHubError::Unauthorized("login session required".into()))
+    })?;
+    match state.db.auth().get_user_by_username(&username).await {
+        Ok(Some(u)) if u.is_active => Ok(u),
+        _ => Err(hf_error_response(NeoHubError::Unauthorized(
+            "active database user session required".into(),
+        ))),
+    }
+}
+
+fn ssh_key_dto(rec: &neohub_db::repos::auth::SshKeyRecord) -> serde_json::Value {
+    json!({
+        "id": rec.id.to_string(),
+        "name": rec.name,
+        "fingerprint": rec.fingerprint,
+        "public_key": rec.public_key,
+        "created_at": rec.created_at,
+    })
+}
+
+async fn handle_list_my_ssh_keys(State(state): State<HfAppState>, headers: HeaderMap) -> Response {
+    let user = match require_session_user(&state, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.db.auth().list_ssh_keys_for_user(user.id).await {
+        Ok(list) => {
+            let items: Vec<serde_json::Value> = list.iter().map(ssh_key_dto).collect();
+            Json(items).into_response()
+        }
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_create_my_ssh_key(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateSshKeyBody>,
+) -> Response {
+    let user = match require_session_user(&state, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let name = body.name.unwrap_or_default().trim().to_string();
+    if name.len() > 100 {
+        return hf_error_response(NeoHubError::BadRequest(
+            "SSH key name must be at most 100 characters".into(),
+        ));
+    }
+    let name = if name.is_empty() {
+        "key".to_string()
+    } else {
+        name
+    };
+    let (normalized, fingerprint) = match crate::ssh_git::parse_openssh_public_key(&body.public_key)
+    {
+        Ok(v) => v,
+        Err(e) => return hf_error_response(NeoHubError::BadRequest(e)),
+    };
+
+    match state
+        .db
+        .auth()
+        .find_user_id_by_ssh_fingerprint(&fingerprint)
+        .await
+    {
+        Ok(Some(_)) => {
+            return hf_error_response(NeoHubError::Conflict(
+                "SSH public key is already registered".into(),
+            ));
+        }
+        Ok(None) => {}
+        Err(e) => return hf_error_response(e),
+    }
+
+    if let Err(e) = state
+        .db
+        .auth()
+        .create_ssh_key(user.id, &name, &normalized, &fingerprint)
+        .await
+    {
+        return hf_error_response(e);
+    }
+
+    let _ = state
+        .db
+        .audit()
+        .record(NewAuditEvent {
+            actor_user_id: Some(user.id),
+            action: "ssh_key.create".to_string(),
+            status_code: 200,
+            detail: json!({ "name": name, "fingerprint": fingerprint }),
+            ..Default::default()
+        })
+        .await;
+
+    match state.db.auth().list_ssh_keys_for_user(user.id).await {
+        Ok(list) => match list.iter().find(|k| k.fingerprint == fingerprint) {
+            Some(rec) => (StatusCode::CREATED, Json(ssh_key_dto(rec))).into_response(),
+            None => (
+                StatusCode::CREATED,
+                Json(json!({
+                    "name": name,
+                    "fingerprint": fingerprint,
+                    "public_key": normalized,
+                })),
+            )
+                .into_response(),
+        },
+        Err(e) => hf_error_response(e),
+    }
+}
+
+async fn handle_delete_my_ssh_key(
+    State(state): State<HfAppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_session_user(&state, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.db.auth().delete_ssh_key_for_user(user.id, id).await {
+        Ok(true) => {
+            let _ = state
+                .db
+                .audit()
+                .record(NewAuditEvent {
+                    actor_user_id: Some(user.id),
+                    action: "ssh_key.delete".to_string(),
+                    status_code: 200,
+                    detail: json!({ "key_id": id.to_string() }),
+                    ..Default::default()
+                })
+                .await;
+            Json(json!({ "deleted": true, "id": id.to_string() })).into_response()
+        }
+        Ok(false) => hf_error_response(NeoHubError::NotFound("SSH key not found".into())),
+        Err(e) => hf_error_response(e),
+    }
+}
+
 // Regression tests: robot create -> list -> token issue -> delete (cascade).
 #[cfg(test)]
 mod robot_tests {
@@ -1560,5 +1775,126 @@ mod robot_tests {
             "anything",
             &user.password_hash
         ));
+    }
+
+    #[tokio::test]
+    async fn self_service_ssh_key_rest_endpoints_enforce_session_and_ownership() {
+        let (state, _tmp) = test_state().await;
+        // Non-admin user alice with her own valid session cookie.
+        state
+            .db
+            .auth()
+            .create_user("alice", None, "!disabled-test", false)
+            .await
+            .unwrap();
+        let admin_sc = crate::web_auth::sign_session_cookie(&state, "admin", true, false);
+        let alice_sc = crate::web_auth::sign_session_cookie(&state, "alice", false, false);
+        let cookie_pair = |sc: &str| sc.split(';').next().unwrap_or("").to_string();
+
+        let send_with_cookie =
+            |method: &str, path: String, cookie: String, body: Option<serde_json::Value>| {
+                let app = admin_router(state.clone());
+                let builder = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("cookie", cookie);
+                let req = if let Some(b) = body {
+                    builder
+                        .header("content-type", "application/json")
+                        .body(Body::from(b.to_string()))
+                        .unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                async move {
+                    let resp = app.oneshot(req).await.unwrap();
+                    let status = resp.status();
+                    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                        .await
+                        .unwrap();
+                    let val = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                    (status, val)
+                }
+            };
+
+        // Unauthenticated GET is rejected with 401.
+        let (st, _) = send_unauth(&state, "GET", "/api/v1/self/ssh-keys").await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Invalid public key -> 400.
+        let (st, _) = send_with_cookie(
+            "POST",
+            "/api/v1/self/ssh-keys".into(),
+            cookie_pair(&admin_sc),
+            Some(json!({ "name": "bad", "public_key": "not-a-key" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Generate a real OpenSSH public key via ssh-keygen if available, else pure Rust host key.
+        let host_key = crate::ssh_git::generate_ed25519_key().unwrap();
+        let openssh_line = host_key.public_key().to_openssh().unwrap();
+
+        // Valid POST -> 201 Created.
+        let (st, created) = send_with_cookie(
+            "POST",
+            "/api/v1/self/ssh-keys".into(),
+            cookie_pair(&admin_sc),
+            Some(json!({ "name": "laptop", "public_key": openssh_line })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "body: {created}");
+        let key_id = created["id"].as_str().unwrap().to_string();
+        assert!(created["fingerprint"]
+            .as_str()
+            .unwrap()
+            .starts_with("SHA256:"));
+
+        // Duplicate fingerprint -> 409 Conflict.
+        let (st, _) = send_with_cookie(
+            "POST",
+            "/api/v1/self/ssh-keys".into(),
+            cookie_pair(&admin_sc),
+            Some(json!({ "name": "dup", "public_key": openssh_line })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Alice cannot see admin's key in her list and cannot delete it.
+        let (st, alice_list) = send_with_cookie(
+            "GET",
+            "/api/v1/self/ssh-keys".into(),
+            cookie_pair(&alice_sc),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(alice_list.as_array().unwrap().is_empty());
+        let (st, _) = send_with_cookie(
+            "DELETE",
+            format!("/api/v1/self/ssh-keys/{key_id}"),
+            cookie_pair(&alice_sc),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Admin deletes her own key -> 200, list becomes empty.
+        let (st, _) = send_with_cookie(
+            "DELETE",
+            format!("/api/v1/self/ssh-keys/{key_id}"),
+            cookie_pair(&admin_sc),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, admin_list) = send_with_cookie(
+            "GET",
+            "/api/v1/self/ssh-keys".into(),
+            cookie_pair(&admin_sc),
+            None,
+        )
+        .await;
+        assert!(admin_list.as_array().unwrap().is_empty());
     }
 }

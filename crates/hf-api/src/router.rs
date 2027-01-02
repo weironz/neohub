@@ -1,4 +1,5 @@
 use crate::auth;
+use crate::git_http;
 use crate::lfs;
 use crate::metadata;
 use crate::resolve;
@@ -64,6 +65,14 @@ pub fn router() -> Router<HfAppState> {
         .route(
             "/api/{repo_type}/{ns}/{repo}/commits/{rev}",
             get(metadata::handle_commits),
+        )
+        // Git smart HTTP (read-only upload-pack; `{repo}` captures `name.git` too
+        // since Axum/matchit disallows partial-segment parameters, and handlers
+        // strip a trailing `.git` suffix).
+        .route("/{ns}/{repo}/info/refs", get(git_http::handle_info_refs))
+        .route(
+            "/{ns}/{repo}/git-upload-pack",
+            post(git_http::handle_upload_pack),
         )
         // Git LFS Batch API (static literal prefixes avoid Axum 0.8 matchit conflicts)
         .route(
