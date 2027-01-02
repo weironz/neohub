@@ -81,10 +81,7 @@ impl RegistryDto {
             kind: u.kind.as_str().to_string(),
             endpoint_url: u.endpoint_url.clone(),
             username: u.username.clone(),
-            has_token: u
-                .auth_token_enc
-                .as_deref()
-                .is_some_and(|s| !s.is_empty()),
+            has_token: u.auth_token_enc.as_deref().is_some_and(|s| !s.is_empty()),
             insecure: u.insecure,
             priority: u.priority,
             is_enabled: u.is_enabled,
@@ -108,7 +105,12 @@ pub struct RegistryRequest {
     pub endpoint_url: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default, alias = "auth_token", alias = "access_key", alias = "secret_key")]
+    #[serde(
+        default,
+        alias = "auth_token",
+        alias = "access_key",
+        alias = "secret_key"
+    )]
     pub token: Option<String>,
     #[serde(default)]
     pub insecure: Option<bool>,
@@ -130,7 +132,12 @@ pub struct PingRequest {
     pub endpoint_url: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default, alias = "auth_token", alias = "access_key", alias = "secret_key")]
+    #[serde(
+        default,
+        alias = "auth_token",
+        alias = "access_key",
+        alias = "secret_key"
+    )]
     pub token: Option<String>,
     #[serde(default)]
     pub insecure: Option<bool>,
@@ -173,9 +180,7 @@ fn validate_name(raw: Option<&str>) -> Result<String, NeoHubError> {
         )));
     }
     let mut chars = trimmed.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '));
     if !first_ok || !rest_ok {
         return Err(NeoHubError::BadRequest(
@@ -190,9 +195,7 @@ fn validate_name(raw: Option<&str>) -> Result<String, NeoHubError> {
 fn validate_endpoint(raw: Option<&str>) -> Result<String, NeoHubError> {
     let trimmed = raw.unwrap_or("").trim();
     if trimmed.is_empty() {
-        return Err(NeoHubError::BadRequest(
-            "endpoint_url is required".into(),
-        ));
+        return Err(NeoHubError::BadRequest("endpoint_url is required".into()));
     }
     if trimmed.chars().count() > MAX_URL_CHARS {
         return Err(NeoHubError::BadRequest(format!(
@@ -264,7 +267,9 @@ fn validate_username(raw: Option<&str>) -> Result<Option<String>, NeoHubError> {
 
 /// Empty / missing token means "keep the stored credential" (`None`).
 fn normalize_secret(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn validate_concurrency(v: i32) -> Result<i32, NeoHubError> {
@@ -516,16 +521,8 @@ async fn ping_registry(
     }
 }
 
-async fn ping_impl(
-    state: &HfAppState,
-    req: &PingRequest,
-) -> Result<ProbeResponse, NeoHubError> {
-    let existing = match req
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+async fn ping_impl(state: &HfAppState, req: &PingRequest) -> Result<ProbeResponse, NeoHubError> {
+    let existing = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id_s) => {
             let id = parse_id(id_s)?;
             Some(
@@ -540,12 +537,7 @@ async fn ping_impl(
         None => None,
     };
 
-    let kind = match req
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let kind = match req.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(k) => validate_kind(Some(k))?,
         None => existing
             .as_ref()
@@ -759,10 +751,19 @@ mod tests {
 
     #[test]
     fn kind_validation_rules() {
-        assert_eq!(validate_kind(Some("huggingface")).unwrap(), UpstreamKind::HuggingFace);
-        assert_eq!(validate_kind(Some("modelscope")).unwrap(), UpstreamKind::ModelScope);
+        assert_eq!(
+            validate_kind(Some("huggingface")).unwrap(),
+            UpstreamKind::HuggingFace
+        );
+        assert_eq!(
+            validate_kind(Some("modelscope")).unwrap(),
+            UpstreamKind::ModelScope
+        );
         assert_eq!(validate_kind(Some("neohub")).unwrap(), UpstreamKind::NeoHub);
-        assert_eq!(validate_kind(Some(" NeoHub ")).unwrap(), UpstreamKind::NeoHub);
+        assert_eq!(
+            validate_kind(Some(" NeoHub ")).unwrap(),
+            UpstreamKind::NeoHub
+        );
         assert!(validate_kind(Some("unknown")).is_err());
         assert!(validate_kind(Some("")).is_err());
         assert!(validate_kind(None).is_err());
@@ -935,7 +936,9 @@ mod tests {
         cfg.database.url = format!("sqlite://{}/meta.db?mode=rwc", tmp.path().display());
         cfg.storage.backend = "fs".into();
         cfg.storage.fs_root = tmp.path().join("cas").display().to_string();
-        let db = Database::connect_and_migrate(&cfg.database.url, 4, 2).await.unwrap();
+        let db = Database::connect_and_migrate(&cfg.database.url, 4, 2)
+            .await
+            .unwrap();
         let cas = CasStore::from_config(&cfg.storage).unwrap();
         let tracker = AccessTracker::spawn(db.clone(), Duration::from_secs(60));
         let state = HfAppState::new(std::sync::Arc::new(cfg), db, cas, tracker);
@@ -946,27 +949,47 @@ mod tests {
             .uri("/api/v1/admin/registries")
             .header("authorization", "Bearer nh_admin_reg_enc_test")
             .header("content-type", "application/json")
-            .body(Body::from(serde_json::json!({
-                "name": "enc-peer",
-                "kind": "huggingface",
-                "endpoint_url": "http://127.0.0.1:19997",
-                "token": "hf_plain_secret_123"
-            }).to_string()))
+            .body(Body::from(
+                serde_json::json!({
+                    "name": "enc-peer",
+                    "kind": "huggingface",
+                    "endpoint_url": "http://127.0.0.1:19997",
+                    "token": "hf_plain_secret_123"
+                })
+                .to_string(),
+            ))
             .map_err(|e| e.to_string())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
         let body_text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(!body_text.contains("hf_plain_secret_123"), "plaintext leaked in response: {body_text}");
+        assert!(
+            !body_text.contains("hf_plain_secret_123"),
+            "plaintext leaked in response: {body_text}"
+        );
         let dto: serde_json::Value = serde_json::from_str(&body_text).unwrap();
         assert_eq!(dto["has_token"], serde_json::json!(true));
         let id = dto["id"].as_str().unwrap();
 
-        let stored = state.db.upstreams().get_by_name("enc-peer").await.unwrap().unwrap();
+        let stored = state
+            .db
+            .upstreams()
+            .get_by_name("enc-peer")
+            .await
+            .unwrap()
+            .unwrap();
         let stored_token = stored.auth_token_enc.clone().unwrap();
-        assert!(stored_token.starts_with("enc:v1:"), "expected ciphertext prefix, got {stored_token}");
-        assert_eq!(state.decrypt_upstream_token(&stored_token).unwrap(), "hf_plain_secret_123");
+        assert!(
+            stored_token.starts_with("enc:v1:"),
+            "expected ciphertext prefix, got {stored_token}"
+        );
+        assert_eq!(
+            state.decrypt_upstream_token(&stored_token).unwrap(),
+            "hf_plain_secret_123"
+        );
 
         // Update description without passing token -> keeps ciphertext via COALESCE.
         let upd = Request::builder()
@@ -974,17 +997,31 @@ mod tests {
             .uri(format!("/api/v1/admin/registries/{id}"))
             .header("authorization", "Bearer nh_admin_reg_enc_test")
             .header("content-type", "application/json")
-            .body(Body::from(serde_json::json!({
-                "name": "enc-peer",
-                "kind": "huggingface",
-                "endpoint_url": "http://127.0.0.1:19997",
-                "description": "updated"
-            }).to_string()))
+            .body(Body::from(
+                serde_json::json!({
+                    "name": "enc-peer",
+                    "kind": "huggingface",
+                    "endpoint_url": "http://127.0.0.1:19997",
+                    "description": "updated"
+                })
+                .to_string(),
+            ))
             .unwrap();
         let resp = app.oneshot(upd).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let after = state.db.upstreams().get_by_name("enc-peer").await.unwrap().unwrap();
+        let after = state
+            .db
+            .upstreams()
+            .get_by_name("enc-peer")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(after.auth_token_enc.as_deref(), Some(stored_token.as_str()));
-        assert_eq!(state.decrypt_upstream_token(after.auth_token_enc.as_deref().unwrap()).unwrap(), "hf_plain_secret_123");
+        assert_eq!(
+            state
+                .decrypt_upstream_token(after.auth_token_enc.as_deref().unwrap())
+                .unwrap(),
+            "hf_plain_secret_123"
+        );
     }
 }

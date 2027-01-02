@@ -56,7 +56,10 @@ pub(crate) const DATA_ENDPOINT_PORT: u16 = 18080;
 /// hostname is empty.
 pub(crate) fn format_endpoint(host: &str) -> String {
     let mut host = host.trim();
-    if let Some(rest) = host.strip_prefix("http://").or_else(|| host.strip_prefix("https://")) {
+    if let Some(rest) = host
+        .strip_prefix("http://")
+        .or_else(|| host.strip_prefix("https://"))
+    {
         host = rest;
     }
     let bare = if let Some(rest) = host.strip_prefix('[') {
@@ -181,7 +184,11 @@ pub enum CommandKind {
 
 /// Build the `hf upload` shell snippet shown in the upload command dialog.
 pub(crate) fn build_upload_command(endpoint: &str, repo_path: &str, is_dataset: bool) -> String {
-    let repo_type = if is_dataset { " --repo-type dataset" } else { "" };
+    let repo_type = if is_dataset {
+        " --repo-type dataset"
+    } else {
+        ""
+    };
     format!(
         "pip install -U huggingface_hub\nexport HF_ENDPOINT=\"{endpoint}\"\nexport HF_TOKEN=\"<your-neohub-token>\"\nhf upload {repo_path} .{repo_type}"
     )
@@ -190,7 +197,11 @@ pub(crate) fn build_upload_command(endpoint: &str, repo_path: &str, is_dataset: 
 /// Build the `hf download` shell snippet shown in the download command dialog.
 pub(crate) fn build_download_command(endpoint: &str, repo_path: &str, is_dataset: bool) -> String {
     let repo_name = repo_path.rsplit('/').next().unwrap_or(repo_path);
-    let repo_type = if is_dataset { " --repo-type dataset" } else { "" };
+    let repo_type = if is_dataset {
+        " --repo-type dataset"
+    } else {
+        ""
+    };
     format!(
         "pip install -U huggingface_hub\nexport HF_ENDPOINT=\"{endpoint}\"\nhf download {repo_path} --local-dir ./{repo_name}{repo_type}"
     )
@@ -605,20 +616,32 @@ mod tests {
     fn upload_command_matches_matrixhub_shape() {
         let cmd = build_upload_command("http://hub.local:18080", "org/model-a", false);
         assert!(cmd.contains("pip install -U huggingface_hub"), "{cmd}");
-        assert!(cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""), "{cmd}");
-        assert!(cmd.contains("export HF_TOKEN=\"<your-neohub-token>\""), "{cmd}");
+        assert!(
+            cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""),
+            "{cmd}"
+        );
+        assert!(
+            cmd.contains("export HF_TOKEN=\"<your-neohub-token>\""),
+            "{cmd}"
+        );
         assert!(cmd.contains("hf upload org/model-a ."), "{cmd}");
         assert!(!cmd.contains("--repo-type"), "{cmd}");
 
         let ds = build_upload_command("http://hub.local:18080", "org/data-a", true);
-        assert!(ds.contains("hf upload org/data-a . --repo-type dataset"), "{ds}");
+        assert!(
+            ds.contains("hf upload org/data-a . --repo-type dataset"),
+            "{ds}"
+        );
     }
 
     #[test]
     fn download_command_matches_matrixhub_shape() {
         let cmd = build_download_command("http://hub.local:18080", "org/model-a", false);
         assert!(cmd.contains("pip install -U huggingface_hub"), "{cmd}");
-        assert!(cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""), "{cmd}");
+        assert!(
+            cmd.contains("export HF_ENDPOINT=\"http://hub.local:18080\""),
+            "{cmd}"
+        );
         assert!(
             cmd.contains("hf download org/model-a --local-dir ./model-a"),
             "{cmd}"

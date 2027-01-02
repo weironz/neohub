@@ -6,8 +6,8 @@
 //! skeleton renders; the wasm client hydrates and fetches.
 
 use super::i18n::{t, use_lang, Lang};
-use super::Route;
 use super::ApiClientExt;
+use super::Route;
 use dioxus::prelude::*;
 use neohub_types::format_bytes;
 use serde::Deserialize;
@@ -103,7 +103,14 @@ impl DetailTab {
 /// Role options offered in the add / edit member selects. The first three are
 /// the MatrixHub permissions (admin / developer / viewer); the rest are the
 /// remaining project roles so existing members can be edited losslessly.
-const ROLE_OPTIONS: [&str; 6] = ["admin", "developer", "viewer", "maintainer", "owner", "guest"];
+const ROLE_OPTIONS: [&str; 6] = [
+    "admin",
+    "developer",
+    "viewer",
+    "maintainer",
+    "owner",
+    "guest",
+];
 
 fn role_permission_label(role: &str, lang: Lang) -> &'static str {
     match role {
@@ -198,10 +205,7 @@ fn filter_repos<'a>(repos: &'a [ProjectRepoItem], query: &str) -> Vec<&'a Projec
         .collect()
 }
 
-fn filter_members<'a>(
-    members: &'a [ProjectMemberItem],
-    query: &str,
-) -> Vec<&'a ProjectMemberItem> {
+fn filter_members<'a>(members: &'a [ProjectMemberItem], query: &str) -> Vec<&'a ProjectMemberItem> {
     let q = query.trim().to_lowercase();
     members
         .iter()
@@ -236,12 +240,7 @@ fn encode_segment(s: &str) -> String {
     out
 }
 
-fn set_status(
-    mut msg_sig: Signal<String>,
-    mut err_sig: Signal<bool>,
-    is_err: bool,
-    msg: String,
-) {
+fn set_status(mut msg_sig: Signal<String>, mut err_sig: Signal<bool>, is_err: bool, msg: String) {
     err_sig.set(is_err);
     msg_sig.set(msg);
 }
@@ -321,15 +320,15 @@ pub fn ProjectDetailPage(name: String) -> Element {
             }
             let enc = encode_segment(&pname);
             let client = dioxus_fullstack::reqwest::Client::new();
-            let d = rest_json::<ProjectDetailUi>(client.api_get(format!(
-                "/api/v1/admin/projects/{enc}"
-            )))
+            let d = rest_json::<ProjectDetailUi>(
+                client.api_get(format!("/api/v1/admin/projects/{enc}")),
+            )
             .await;
             detail.set(Some(d));
             let client = dioxus_fullstack::reqwest::Client::new();
-            let m = rest_json::<Vec<ProjectMemberItem>>(client.api_get(format!(
-                "/api/v1/admin/projects/{enc}/members"
-            )))
+            let m = rest_json::<Vec<ProjectMemberItem>>(
+                client.api_get(format!("/api/v1/admin/projects/{enc}/members")),
+            )
             .await;
             members.set(Some(m));
         });
@@ -502,172 +501,170 @@ pub fn ProjectDetailPage(name: String) -> Element {
                         }
                     }
                 }
-                DetailTab::Members => {
-                    match &*members.read_unchecked() {
-                        None => rsx! {
+                DetailTab::Members => match &*members.read_unchecked() {
+                    None => rsx! {
+                        div { class: "card",
+                            div { class: "skeleton",
+                                div { class: "skeleton-line", style: "width: 45%;" }
+                                div { class: "skeleton-line", style: "width: 65%;" }
+                                div { class: "skeleton-line", style: "width: 35%;" }
+                            }
+                        }
+                    },
+                    Some(Err(e)) => rsx! {
+                        div { class: "card badge-err", role: "alert",
+                            "{t(lang, \"错误\", \"Error\")}: {e}"
+                        }
+                    },
+                    Some(Ok(list)) => {
+                        let q = member_query();
+                        let filtered = filter_members(list, &q);
+                        let total = list.len();
+                        let shown = filtered.len();
+                        let filtered_ids: Vec<String> =
+                            filtered.iter().map(|m| m.user_id.clone()).collect();
+                        let all_selected = !filtered_ids.is_empty()
+                            && filtered_ids.iter().all(|id| selected().contains(id));
+                        let selected_count = selected().len();
+                        rsx! {
+                            div {
+                                class: "row",
+                                style: "justify-content: space-between; margin-bottom: 12px; gap: 10px;",
+                                input {
+                                    class: "input",
+                                    style: "min-width: 180px; flex: 1; max-width: 320px;",
+                                    "aria-label": t(lang, "搜索成员", "Search members"),
+                                    placeholder: t(lang, "用户名称", "Username"),
+                                    value: "{member_query}",
+                                    oninput: move |e| member_query.set(e.value()),
+                                }
+                                div { class: "row", style: "gap: 8px;",
+                                    button {
+                                        class: "btn btn-danger btn-sm",
+                                        r#type: "button",
+                                        disabled: selected_count == 0,
+                                        onclick: move |_| {
+                                            batch_err.set(String::new());
+                                            confirm_batch.set(true);
+                                        },
+                                        if selected_count > 0 {
+                                            "{t(lang, \"批量删除\", \"Batch delete\")} ({selected_count})"
+                                        } else {
+                                            "{t(lang, \"批量删除\", \"Batch delete\")}"
+                                        }
+                                    }
+                                    button {
+                                        class: "btn btn-primary",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            add_err.set(String::new());
+                                            add_open.set(true);
+                                        },
+                                        "{t(lang, \"添加成员\", \"Add Member\")}"
+                                    }
+                                }
+                            }
                             div { class: "card",
-                                div { class: "skeleton",
-                                    div { class: "skeleton-line", style: "width: 45%;" }
-                                    div { class: "skeleton-line", style: "width: 65%;" }
-                                    div { class: "skeleton-line", style: "width: 35%;" }
-                                }
-                            }
-                        },
-                        Some(Err(e)) => rsx! {
-                            div { class: "card badge-err", role: "alert",
-                                "{t(lang, \"错误\", \"Error\")}: {e}"
-                            }
-                        },
-                        Some(Ok(list)) => {
-                            let q = member_query();
-                            let filtered = filter_members(list, &q);
-                            let total = list.len();
-                            let shown = filtered.len();
-                            let filtered_ids: Vec<String> =
-                                filtered.iter().map(|m| m.user_id.clone()).collect();
-                            let all_selected = !filtered_ids.is_empty()
-                                && filtered_ids.iter().all(|id| selected().contains(id));
-                            let selected_count = selected().len();
-                            rsx! {
-                                div {
-                                    class: "row",
-                                    style: "justify-content: space-between; margin-bottom: 12px; gap: 10px;",
-                                    input {
-                                        class: "input",
-                                        style: "min-width: 180px; flex: 1; max-width: 320px;",
-                                        "aria-label": t(lang, "搜索成员", "Search members"),
-                                        placeholder: t(lang, "用户名称", "Username"),
-                                        value: "{member_query}",
-                                        oninput: move |e| member_query.set(e.value()),
-                                    }
-                                    div { class: "row", style: "gap: 8px;",
-                                        button {
-                                            class: "btn btn-danger btn-sm",
-                                            r#type: "button",
-                                            disabled: selected_count == 0,
-                                            onclick: move |_| {
-                                                batch_err.set(String::new());
-                                                confirm_batch.set(true);
-                                            },
-                                            if selected_count > 0 {
-                                                "{t(lang, \"批量删除\", \"Batch delete\")} ({selected_count})"
-                                            } else {
-                                                "{t(lang, \"批量删除\", \"Batch delete\")}"
-                                            }
-                                        }
-                                        button {
-                                            class: "btn btn-primary",
-                                            r#type: "button",
-                                            onclick: move |_| {
-                                                add_err.set(String::new());
-                                                add_open.set(true);
-                                            },
-                                            "{t(lang, \"添加成员\", \"Add Member\")}"
-                                        }
-                                    }
-                                }
-                                div { class: "card",
-                                    if total == 0 {
-                                        div { class: "detail-empty", "{t(lang, \"该项目暂无成员。\", \"No members in this project yet.\")}" }
-                                    } else if shown == 0 {
-                                        div { class: "detail-empty", "{t(lang, \"没有匹配的成员。\", \"No matching members.\")}" }
-                                    } else {
-                                        div { class: "table-wrap",
-                                            table {
-                                                thead {
-                                                    tr {
-                                                        th { style: "width: 36px;",
-                                                            input {
-                                                                r#type: "checkbox",
-                                                                "aria-label": t(lang, "全选成员", "Select all members"),
-                                                                checked: all_selected,
-                                                                onchange: {
-                                                                    let ids = filtered_ids.clone();
-                                                                    move |e| {
-                                                                        let checked = e.checked();
-                                                                        let mut cur = selected.write();
-                                                                        if checked {
-                                                                            for id in &ids {
-                                                                                cur.insert(id.clone());
-                                                                            }
-                                                                        } else {
-                                                                            for id in &ids {
-                                                                                cur.remove(id);
-                                                                            }
+                                if total == 0 {
+                                    div { class: "detail-empty", "{t(lang, \"该项目暂无成员。\", \"No members in this project yet.\")}" }
+                                } else if shown == 0 {
+                                    div { class: "detail-empty", "{t(lang, \"没有匹配的成员。\", \"No matching members.\")}" }
+                                } else {
+                                    div { class: "table-wrap",
+                                        table {
+                                            thead {
+                                                tr {
+                                                    th { style: "width: 36px;",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            "aria-label": t(lang, "全选成员", "Select all members"),
+                                                            checked: all_selected,
+                                                            onchange: {
+                                                                let ids = filtered_ids.clone();
+                                                                move |e| {
+                                                                    let checked = e.checked();
+                                                                    let mut cur = selected.write();
+                                                                    if checked {
+                                                                        for id in &ids {
+                                                                            cur.insert(id.clone());
+                                                                        }
+                                                                    } else {
+                                                                        for id in &ids {
+                                                                            cur.remove(id);
                                                                         }
                                                                     }
-                                                                },
-                                                            }
+                                                                }
+                                                            },
                                                         }
-                                                        th { "{t(lang, \"名称\", \"Name\")}" }
-                                                        th { "{t(lang, \"成员类型\", \"Member type\")}" }
-                                                        th { "{t(lang, \"权限类型\", \"Permission type\")}" }
-                                                        th { "{t(lang, \"操作\", \"Actions\")}" }
                                                     }
+                                                    th { "{t(lang, \"名称\", \"Name\")}" }
+                                                    th { "{t(lang, \"成员类型\", \"Member type\")}" }
+                                                    th { "{t(lang, \"权限类型\", \"Permission type\")}" }
+                                                    th { "{t(lang, \"操作\", \"Actions\")}" }
                                                 }
-                                                tbody {
-                                                    for m in filtered.iter() {
-                                                        {
-                                                            let member = (*m).clone();
-                                                            let uid = member.user_id.clone();
-                                                            let is_checked = selected().contains(&uid);
-                                                            let avatar = first_char_upper(&member.username);
-                                                            let role_badge = role_badge_class(&member.role);
-                                                            let role_text = role_permission_label(&member.role, lang);
-                                                            let type_text = member_type_label(&member.member_type, lang);
-                                                            let toggle_id = uid.clone();
-                                                            let edit_member = member.clone();
-                                                            let del_member = member.clone();
-                                                            rsx! {
-                                                                tr {
-                                                                    td {
-                                                                        input {
-                                                                            r#type: "checkbox",
-                                                                            "aria-label": t(lang, "选择成员", "Select member"),
-                                                                            checked: is_checked,
-                                                                            onchange: move |e| {
-                                                                                let checked = e.checked();
-                                                                                let mut cur = selected.write();
-                                                                                if checked {
-                                                                                    cur.insert(toggle_id.clone());
-                                                                                } else {
-                                                                                    cur.remove(&toggle_id);
-                                                                                }
+                                            }
+                                            tbody {
+                                                for m in filtered.iter() {
+                                                    {
+                                                        let member = (*m).clone();
+                                                        let uid = member.user_id.clone();
+                                                        let is_checked = selected().contains(&uid);
+                                                        let avatar = first_char_upper(&member.username);
+                                                        let role_badge = role_badge_class(&member.role);
+                                                        let role_text = role_permission_label(&member.role, lang);
+                                                        let type_text = member_type_label(&member.member_type, lang);
+                                                        let toggle_id = uid.clone();
+                                                        let edit_member = member.clone();
+                                                        let del_member = member.clone();
+                                                        rsx! {
+                                                            tr {
+                                                                td {
+                                                                    input {
+                                                                        r#type: "checkbox",
+                                                                        "aria-label": t(lang, "选择成员", "Select member"),
+                                                                        checked: is_checked,
+                                                                        onchange: move |e| {
+                                                                            let checked = e.checked();
+                                                                            let mut cur = selected.write();
+                                                                            if checked {
+                                                                                cur.insert(toggle_id.clone());
+                                                                            } else {
+                                                                                cur.remove(&toggle_id);
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                                td {
+                                                                    div { class: "row", style: "gap: 8px;",
+                                                                        span { class: "avatar", "{avatar}" }
+                                                                        span { style: "font-weight: 600;", "{member.username}" }
+                                                                        if member.member_type == "robot" {
+                                                                            span { class: "badge badge-accent", "{t(lang, \"机器人\", \"Robot\")}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                td { "{type_text}" }
+                                                                td { span { class: "{role_badge}", "{role_text}" } }
+                                                                td {
+                                                                    div { class: "cell-actions",
+                                                                        button {
+                                                                            class: "link-btn",
+                                                                            r#type: "button",
+                                                                            onclick: move |_| {
+                                                                                edit_err.set(String::new());
+                                                                                edit_role.set(edit_member.role.clone());
+                                                                                editing_member.set(Some(edit_member.clone()));
                                                                             },
+                                                                            "{t(lang, \"编辑权限\", \"Edit permission\")}"
                                                                         }
-                                                                    }
-                                                                    td {
-                                                                        div { class: "row", style: "gap: 8px;",
-                                                                            span { class: "avatar", "{avatar}" }
-                                                                            span { style: "font-weight: 600;", "{member.username}" }
-                                                                            if member.member_type == "robot" {
-                                                                                span { class: "badge badge-accent", "{t(lang, \"机器人\", \"Robot\")}" }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    td { "{type_text}" }
-                                                                    td { span { class: "{role_badge}", "{role_text}" } }
-                                                                    td {
-                                                                        div { class: "cell-actions",
-                                                                            button {
-                                                                                class: "link-btn",
-                                                                                r#type: "button",
-                                                                                onclick: move |_| {
-                                                                                    edit_err.set(String::new());
-                                                                                    edit_role.set(edit_member.role.clone());
-                                                                                    editing_member.set(Some(edit_member.clone()));
-                                                                                },
-                                                                                "{t(lang, \"编辑权限\", \"Edit permission\")}"
-                                                                            }
-                                                                            button {
-                                                                                class: "link-btn danger",
-                                                                                r#type: "button",
-                                                                                onclick: move |_| {
-                                                                                    del_err.set(String::new());
-                                                                                    deleting_member.set(Some(del_member.clone()));
-                                                                                },
-                                                                                "{t(lang, \"删除\", \"Delete\")}"
-                                                                            }
+                                                                        button {
+                                                                            class: "link-btn danger",
+                                                                            r#type: "button",
+                                                                            onclick: move |_| {
+                                                                                del_err.set(String::new());
+                                                                                deleting_member.set(Some(del_member.clone()));
+                                                                            },
+                                                                            "{t(lang, \"删除\", \"Delete\")}"
                                                                         }
                                                                     }
                                                                 }
@@ -677,15 +674,15 @@ pub fn ProjectDetailPage(name: String) -> Element {
                                                 }
                                             }
                                         }
-                                        div { class: "kpi-meta", style: "margin-top: 8px;",
-                                            "{t(lang, \"共 \", \"Total \")}{shown}{t(lang, \" 条\", \"\")}"
-                                        }
+                                    }
+                                    div { class: "kpi-meta", style: "margin-top: 8px;",
+                                        "{t(lang, \"共 \", \"Total \")}{shown}{t(lang, \" 条\", \"\")}"
                                     }
                                 }
                             }
                         }
                     }
-                }
+                },
                 DetailTab::Settings => {
                     let server_vis = d.project.visibility.clone();
                     let draft = draft_visibility();
@@ -1401,9 +1398,15 @@ mod tests {
         assert_eq!(role_permission_label("owner", Lang::Zh), "管理员权限");
         assert_eq!(role_permission_label("admin", Lang::En), "Admin permission");
         assert_eq!(role_permission_label("maintainer", Lang::Zh), "开发权限");
-        assert_eq!(role_permission_label("developer", Lang::En), "Developer permission");
+        assert_eq!(
+            role_permission_label("developer", Lang::En),
+            "Developer permission"
+        );
         assert_eq!(role_permission_label("viewer", Lang::Zh), "只读权限");
-        assert_eq!(role_permission_label("guest", Lang::En), "Read-only permission");
+        assert_eq!(
+            role_permission_label("guest", Lang::En),
+            "Read-only permission"
+        );
         assert_eq!(role_badge_class("admin"), "badge badge-accent");
         assert_eq!(role_badge_class("developer"), "badge badge-ok");
         assert_eq!(role_badge_class("viewer"), "badge");
@@ -1430,7 +1433,10 @@ mod tests {
 
     #[test]
     fn display_helpers_format_and_avatar() {
-        assert_eq!(display_ts("2027-01-02T03:04:05.000Z"), "2027-01-02 03:04:05");
+        assert_eq!(
+            display_ts("2027-01-02T03:04:05.000Z"),
+            "2027-01-02 03:04:05"
+        );
         assert_eq!(display_ts("short"), "short");
         assert_eq!(first_char_upper("alice"), "A");
         assert_eq!(first_char_upper("  bot"), "B");

@@ -6,19 +6,19 @@ mod admin_api;
 #[cfg(feature = "server")]
 mod api_auth;
 #[cfg(feature = "server")]
-mod project_api;
-#[cfg(feature = "server")]
-mod registry_api;
-#[cfg(feature = "server")]
-mod sync_policy_api;
-#[cfg(feature = "server")]
 mod mcp;
 #[cfg(feature = "server")]
 mod metrics;
 #[cfg(feature = "server")]
+mod project_api;
+#[cfg(feature = "server")]
+mod registry_api;
+#[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
 mod ssh_git;
+#[cfg(feature = "server")]
+mod sync_policy_api;
 #[cfg(feature = "server")]
 mod web_auth;
 

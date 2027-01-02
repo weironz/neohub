@@ -210,7 +210,12 @@ fn validate_and_build(f: &PolicyForm, lang: Lang) -> Result<serde_json::Value, S
         return Err(t(lang, "请填写名称", "Name is required").to_string());
     }
     if name.chars().count() > 64 {
-        return Err(t(lang, "名称不能超过 64 个字符", "Name must be at most 64 characters").to_string());
+        return Err(t(
+            lang,
+            "名称不能超过 64 个字符",
+            "Name must be at most 64 characters",
+        )
+        .to_string());
     }
 
     let mut types: Vec<&str> = Vec::new();
@@ -221,7 +226,12 @@ fn validate_and_build(f: &PolicyForm, lang: Lang) -> Result<serde_json::Value, S
         types.push("dataset");
     }
     if types.is_empty() {
-        return Err(t(lang, "请至少选择一种资源类型", "Select at least one resource type").to_string());
+        return Err(t(
+            lang,
+            "请至少选择一种资源类型",
+            "Select at least one resource type",
+        )
+        .to_string());
     }
 
     let is_push = f.policy_type == "push";
@@ -233,7 +243,12 @@ fn validate_and_build(f: &PolicyForm, lang: Lang) -> Result<serde_json::Value, S
         return Err(t(lang, "请选择源仓库", "Select a source registry").to_string());
     }
     if f.target_project_name.trim().is_empty() {
-        return Err(t(lang, "请填写目标项目名称", "Target project name is required").to_string());
+        return Err(t(
+            lang,
+            "请填写目标项目名称",
+            "Target project name is required",
+        )
+        .to_string());
     }
 
     let bandwidth: i64 = match f.bandwidth_kbps.trim() {
@@ -354,10 +369,9 @@ pub fn SyncPoliciesPage() -> Element {
                 return;
             }
             let client = dioxus_fullstack::reqwest::Client::new();
-            let fetched = rest_json::<Vec<SyncPolicyItem>>(
-                client.api_get("/api/v1/admin/sync-policies"),
-            )
-            .await;
+            let fetched =
+                rest_json::<Vec<SyncPolicyItem>>(client.api_get("/api/v1/admin/sync-policies"))
+                    .await;
             policies.set(Some(fetched));
             if let Ok(mut regs) =
                 rest_json::<Vec<RegistryItem>>(client.api_get("/api/v1/admin/registries")).await
@@ -1189,7 +1203,10 @@ mod tests {
         assert_eq!(v["policy_type"], "pull");
         assert_eq!(v["trigger_type"], "manual");
         assert_eq!(v["cron_expr"], serde_json::Value::Null);
-        assert_eq!(v["source_registry_id"], "11111111-1111-7111-8111-111111111111");
+        assert_eq!(
+            v["source_registry_id"],
+            "11111111-1111-7111-8111-111111111111"
+        );
         assert_eq!(v["target_registry_id"], serde_json::Value::Null);
         assert_eq!(v["target_project_name"], "my-project");
         assert_eq!(v["resource_name"], "deepseek-ai/*");
@@ -1218,7 +1235,10 @@ mod tests {
         assert_eq!(v["trigger_type"], "scheduled");
         assert_eq!(v["cron_expr"], "23 16 * * *");
         assert_eq!(v["source_registry_id"], serde_json::Value::Null);
-        assert_eq!(v["target_registry_id"], "22222222-2222-7222-8222-222222222222");
+        assert_eq!(
+            v["target_registry_id"],
+            "22222222-2222-7222-8222-222222222222"
+        );
         assert_eq!(v["resource_name"], serde_json::Value::Null);
         assert_eq!(v["resource_types"], serde_json::json!(["dataset"]));
         assert_eq!(v["bandwidth_kbps"], 1024);

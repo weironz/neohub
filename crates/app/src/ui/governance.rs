@@ -1,7 +1,7 @@
 use super::i18n::{t, use_lang};
 use super::timer_sleep;
-use super::Route;
 use super::ApiClientExt;
+use super::Route;
 use crate::rpc::{
     create_project_rpc, create_token_rpc, fetch_audit_events, fetch_projects, fetch_tokens,
     revoke_token_rpc, CreateProjectInput, CreateTokenInput,

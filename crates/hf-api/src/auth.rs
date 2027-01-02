@@ -170,15 +170,8 @@ pub async fn extract_auth(state: &HfAppState, headers: &HeaderMap) -> Result<Aut
     let client_ip = extract_client_ip(headers);
     let Some(token_str) = extract_bearer_or_basic_token(headers) else {
         // Browser session fallback: signed cookie verified against active DB user.
-        if let Some(sess) =
-            crate::session::verify_session_from_headers(state, headers)
-        {
-            if let Ok(Some(user)) = state
-                .db
-                .auth()
-                .get_user_by_username(&sess.username)
-                .await
-            {
+        if let Some(sess) = crate::session::verify_session_from_headers(state, headers) {
+            if let Ok(Some(user)) = state.db.auth().get_user_by_username(&sess.username).await {
                 if user.is_active {
                     return Ok(AuthContext {
                         user: Some(user),
@@ -711,7 +704,12 @@ mod session_rbac_tests {
             .await
             .unwrap();
         let (sha, size) = write_bytes(&state.cas, content).await.unwrap();
-        state.db.blobs().mark_ready(&sha, size as i64, None).await.unwrap();
+        state
+            .db
+            .blobs()
+            .mark_ready(&sha, size as i64, None)
+            .await
+            .unwrap();
         let rev = state
             .db
             .repos()
@@ -807,7 +805,9 @@ mod session_rbac_tests {
 
         // 1. Anonymous -> 401 on private download
         let r = client
-            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .get(format!(
+                "{base}/secret-ns/priv-model/resolve/main/config.json"
+            ))
             .send()
             .await
             .unwrap();
@@ -826,7 +826,9 @@ mod session_rbac_tests {
 
         // 2. Alice (member via session cookie, no token) -> 200 and exact body
         let r = client
-            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .get(format!(
+                "{base}/secret-ns/priv-model/resolve/main/config.json"
+            ))
             .header(header::COOKIE, &alice_cookie)
             .send()
             .await
@@ -836,7 +838,9 @@ mod session_rbac_tests {
 
         // 3. Bob (non-member session) -> 403 on private download & repo info
         let r = client
-            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .get(format!(
+                "{base}/secret-ns/priv-model/resolve/main/config.json"
+            ))
             .header(header::COOKIE, &bob_cookie)
             .send()
             .await
@@ -871,7 +875,9 @@ mod session_rbac_tests {
 
         // 6. Tampered session cookie -> 401 (never trusted)
         let r = client
-            .get(format!("{base}/secret-ns/priv-model/resolve/main/config.json"))
+            .get(format!(
+                "{base}/secret-ns/priv-model/resolve/main/config.json"
+            ))
             .header(header::COOKIE, format!("{alice_cookie}tamper"))
             .send()
             .await

@@ -66,7 +66,9 @@ pub fn decrypt_upstream_token_with_key(key: &[u8; 32], stored: &str) -> Result<S
     };
     let raw = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
-        .map_err(|_| NeoHubError::Internal("upstream token ciphertext is not valid base64".into()))?;
+        .map_err(|_| {
+            NeoHubError::Internal("upstream token ciphertext is not valid base64".into())
+        })?;
     if raw.len() <= NONCE_LEN {
         return Err(NeoHubError::Internal(
             "upstream token ciphertext is truncated".into(),
@@ -97,7 +99,10 @@ pub fn decrypt_upstream_token_with_key(key: &[u8; 32], stored: &str) -> Result<S
 /// Build the `Authorization` header value for an upstream registry request:
 /// Basic when a username is configured (token is the password), otherwise
 /// Bearer. Returns `Ok(None)` when no token is stored.
-pub fn upstream_auth_header_with_key(key: &[u8; 32], upstream: &Upstream) -> Result<Option<String>> {
+pub fn upstream_auth_header_with_key(
+    key: &[u8; 32],
+    upstream: &Upstream,
+) -> Result<Option<String>> {
     let Some(stored) = upstream
         .auth_token_enc
         .as_deref()
@@ -116,8 +121,7 @@ pub fn upstream_auth_header_with_key(key: &[u8; 32], upstream: &Upstream) -> Res
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let encoded =
-            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{token}"));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{token}"));
         Ok(Some(format!("Basic {encoded}")))
     } else {
         Ok(Some(format!("Bearer {token}")))
@@ -143,8 +147,14 @@ mod tests {
         assert!(c1.starts_with("enc:v1:"));
         assert_ne!(c1, c2, "fresh nonce per encryption");
         assert!(!c1.contains("hf_secret_value"));
-        assert_eq!(decrypt_upstream_token_with_key(&k, &c1).unwrap(), "hf_secret_value");
-        assert_eq!(decrypt_upstream_token_with_key(&k, &c2).unwrap(), "hf_secret_value");
+        assert_eq!(
+            decrypt_upstream_token_with_key(&k, &c1).unwrap(),
+            "hf_secret_value"
+        );
+        assert_eq!(
+            decrypt_upstream_token_with_key(&k, &c2).unwrap(),
+            "hf_secret_value"
+        );
     }
 
     #[test]
@@ -219,9 +229,11 @@ mod tests {
         assert!(upstream_auth_header_with_key(&k, &upstream(None, None))
             .unwrap()
             .is_none());
-        assert!(upstream_auth_header_with_key(&k, &upstream(Some("   "), None))
-            .unwrap()
-            .is_none());
+        assert!(
+            upstream_auth_header_with_key(&k, &upstream(Some("   "), None))
+                .unwrap()
+                .is_none()
+        );
         // Legacy plaintext still produces a header.
         assert_eq!(
             upstream_auth_header_with_key(&k, &upstream(Some("plain-tok"), None))

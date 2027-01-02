@@ -36,13 +36,13 @@ pub struct SyncPolicyInput {
 
 impl SyncPolicyInput {
     fn resource_types_json(&self) -> String {
-        serde_json::to_string(&self.resource_types).unwrap_or_else(|_| default_resource_types_json())
+        serde_json::to_string(&self.resource_types)
+            .unwrap_or_else(|_| default_resource_types_json())
     }
 
     /// PostgreSQL `bandwidth_kbps` is an INTEGER (int4) column; clamp to its range.
     fn bandwidth_i32(&self) -> i32 {
-        self.bandwidth_kbps
-            .clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        self.bandwidth_kbps.clamp(i32::MIN as i64, i32::MAX as i64) as i32
     }
 }
 
@@ -74,21 +74,19 @@ impl<'a> SyncPolicyStore<'a> {
     pub async fn list_all(&self) -> Result<Vec<SyncPolicy>> {
         match self.0 {
             DbPool::Postgres(pg) => {
-                let rows = sqlx::query(
-                    "SELECT * FROM sync_policies ORDER BY created_at DESC, name ASC",
-                )
-                .fetch_all(pg)
-                .await
-                .map_err(db_err)?;
+                let rows =
+                    sqlx::query("SELECT * FROM sync_policies ORDER BY created_at DESC, name ASC")
+                        .fetch_all(pg)
+                        .await
+                        .map_err(db_err)?;
                 rows.iter().map(map_pg_policy).collect()
             }
             DbPool::Sqlite(sq) => {
-                let rows = sqlx::query(
-                    "SELECT * FROM sync_policies ORDER BY created_at DESC, name ASC",
-                )
-                .fetch_all(&sq.reader)
-                .await
-                .map_err(db_err)?;
+                let rows =
+                    sqlx::query("SELECT * FROM sync_policies ORDER BY created_at DESC, name ASC")
+                        .fetch_all(&sq.reader)
+                        .await
+                        .map_err(db_err)?;
                 rows.iter().map(map_sqlite_policy).collect()
             }
         }
@@ -548,7 +546,11 @@ mod tests {
         upd.resource_types = vec!["dataset".into()];
         upd.bandwidth_kbps = 2048;
         upd.is_overwrite = true;
-        let updated = store.update(created.id, &upd).await.unwrap().expect("updated");
+        let updated = store
+            .update(created.id, &upd)
+            .await
+            .unwrap()
+            .expect("updated");
         assert_eq!(updated.name, "rule-b");
         assert_eq!(updated.policy_type, SyncPolicyType::Push);
         assert_eq!(updated.trigger_type, SyncTriggerType::Manual);
@@ -569,7 +571,11 @@ mod tests {
         // set_disabled
         let disabled = store.set_disabled(created.id, true).await.unwrap().unwrap();
         assert!(disabled.is_disabled);
-        let enabled = store.set_disabled(created.id, false).await.unwrap().unwrap();
+        let enabled = store
+            .set_disabled(created.id, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!enabled.is_disabled);
 
         // list_scheduled_enabled: scheduled + enabled only

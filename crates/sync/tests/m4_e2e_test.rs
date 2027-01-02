@@ -543,13 +543,16 @@ async fn m4_cross_site_replication_pull_and_push_with_dedup() {
         .await
         .unwrap();
     let _ = run_replicate_push(&hub_a, &push_renamed).await.unwrap();
-    assert!(hub_c
-        .db
-        .repos()
-        .get_by_ns_name("remote-org", RepoKind::Model, "demo-r1")
-        .await
-        .unwrap()
-        .is_some(), "push with target_project must create remote org remote-org/demo-r1");
+    assert!(
+        hub_c
+            .db
+            .repos()
+            .get_by_ns_name("remote-org", RepoKind::Model, "demo-r1")
+            .await
+            .unwrap()
+            .is_some(),
+        "push with target_project must create remote org remote-org/demo-r1"
+    );
 
     // 4) Second push with is_overwrite=false skips existing remote branch -> 0 bytes.
     let skip_push = hub_a

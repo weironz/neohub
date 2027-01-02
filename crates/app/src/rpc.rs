@@ -266,7 +266,10 @@ pub async fn fetch_repo_detail(
             .list_revisions(r.id)
             .await
             .unwrap_or_default();
-        if let Some(pos) = raw_revs.iter().position(|rv| rv.ref_name == r.default_branch) {
+        if let Some(pos) = raw_revs
+            .iter()
+            .position(|rv| rv.ref_name == r.default_branch)
+        {
             if pos > 0 {
                 let d = raw_revs.remove(pos);
                 raw_revs.insert(0, d);
@@ -281,10 +284,7 @@ pub async fn fetch_repo_detail(
             })
             .collect();
 
-        let selected = revision
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let selected = revision.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let target_ref = selected.unwrap_or(r.default_branch.as_str());
         let rev = ctx
             .state
@@ -388,8 +388,7 @@ fn unquote_yaml(s: &str) -> String {
     let s = s.trim();
     let b = s.as_bytes();
     if b.len() >= 2
-        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
-            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"') || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
     {
         s[1..s.len() - 1].to_string()
     } else {
@@ -1876,7 +1875,8 @@ mod card_meta_tests {
 
     #[test]
     fn handles_inline_flow_lists_and_list_base_model() {
-        let md = "---\ntags: [foo, \"bar\", baz]\nbase_model:\n- first/model\n- second/model\n---\n";
+        let md =
+            "---\ntags: [foo, \"bar\", baz]\nbase_model:\n- first/model\n- second/model\n---\n";
         let m = parse_card_meta(md);
         assert_eq!(m.tags, vec!["foo", "bar", "baz"]);
         assert_eq!(m.base_model.as_deref(), Some("first/model"));
@@ -1884,7 +1884,8 @@ mod card_meta_tests {
 
     #[test]
     fn ignores_unknown_sections_and_nested_keys() {
-        let md = "---\nlicense: mit\nconfig:\n  tags:\n    - nested-ignored\nlanguage:\n- en\n---\n";
+        let md =
+            "---\nlicense: mit\nconfig:\n  tags:\n    - nested-ignored\nlanguage:\n- en\n---\n";
         let m = parse_card_meta(md);
         assert_eq!(m.license.as_deref(), Some("mit"));
         assert!(m.tags.is_empty(), "nested tags leaked: {:?}", m.tags);
@@ -1900,7 +1901,10 @@ mod card_meta_tests {
 
         let unterminated = "---\nlicense: mit\n# no closing fence\n";
         assert!(front_matter_block(unterminated).is_none());
-        assert_eq!(parse_card_meta(unterminated), super::ModelCardMeta::default());
+        assert_eq!(
+            parse_card_meta(unterminated),
+            super::ModelCardMeta::default()
+        );
     }
 
     #[test]
@@ -1908,7 +1912,17 @@ mod card_meta_tests {
         for ok in ["a", "my-org", "Qwen2.5-7B", "a_b.c-d", "0abc"] {
             assert!(validate_identifier(ok).is_ok(), "expected ok: {ok}");
         }
-        for bad in ["", "  ", "-lead", ".dot", "_under", "has space", "a..b", "a/b", "中文"] {
+        for bad in [
+            "",
+            "  ",
+            "-lead",
+            ".dot",
+            "_under",
+            "has space",
+            "a..b",
+            "a/b",
+            "中文",
+        ] {
             assert!(validate_identifier(bad).is_err(), "expected err: {bad}");
         }
     }

@@ -819,9 +819,7 @@ mod tests {
             Some(("alice".into(), "model-1".into()))
         );
         assert_eq!(
-            parse_git_upload_pack_cmd(
-                "git-upload-pack '/meta-models/Muse-Glimmer-1.5-30B-NVFP4'"
-            ),
+            parse_git_upload_pack_cmd("git-upload-pack '/meta-models/Muse-Glimmer-1.5-30B-NVFP4'"),
             Some(("meta-models".into(), "Muse-Glimmer-1.5-30B-NVFP4".into()))
         );
         assert_eq!(

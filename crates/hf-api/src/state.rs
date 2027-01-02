@@ -43,10 +43,8 @@ impl HfAppState {
             config.server.site_id.clone(),
         )
         .with_chunk_concurrency(config.storage.upstream_chunk_concurrency);
-        let token_key = derive_upstream_token_key(
-            &config.auth.hmac_secret,
-            config.auth.admin_token.as_deref(),
-        );
+        let token_key =
+            derive_upstream_token_key(&config.auth.hmac_secret, config.auth.admin_token.as_deref());
         Self {
             config,
             db,

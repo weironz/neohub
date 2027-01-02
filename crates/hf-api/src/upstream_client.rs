@@ -201,10 +201,7 @@ impl UpstreamClient {
         let url = Self::repo_api_url(upstream, repo_kind, repo_path, &suffix);
         let http = self.client_for(upstream);
         let auth = self.auth_header(upstream)?;
-        Ok(self
-            .fetch_json_page(http, &url, auth.as_deref())
-            .await?
-            .0)
+        Ok(self.fetch_json_page(http, &url, auth.as_deref()).await?.0)
     }
 
     pub async fn fetch_tree(
@@ -343,8 +340,7 @@ impl UpstreamClient {
     ) -> Result<(Vec<String>, bool)> {
         if upstream.kind == UpstreamKind::ModelScope {
             return Err(NeoHubError::BadRequest(
-                "remote repository listing is not supported for modelscope registries"
-                    .into(),
+                "remote repository listing is not supported for modelscope registries".into(),
             ));
         }
         let http = self.client_for(upstream);
@@ -353,15 +349,11 @@ impl UpstreamClient {
 
         let base = upstream.endpoint_url.trim_end_matches('/');
         let page_limit = max_items.clamp(1, 1000);
-        let mut first_url = format!(
-            "{base}/api/{}?limit={page_limit}",
-            repo_kind.api_segment()
-        );
+        let mut first_url = format!("{base}/api/{}?limit={page_limit}", repo_kind.api_segment());
         if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
-            let encoded: String =
-                url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("search", q)
-                    .finish();
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("search", q)
+                .finish();
             first_url.push('&');
             first_url.push_str(&encoded);
         }

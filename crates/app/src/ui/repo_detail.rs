@@ -430,16 +430,56 @@ pub fn RepoDetailPage(repo_type: String, ns: String, repo: String) -> Element {
     });
 
     let repo_path = format!("{ns}/{repo}");
-    let upload_zh = if is_dataset { "上传数据集文件" } else { "上传模型文件" };
-    let upload_en = if is_dataset { "Upload dataset files" } else { "Upload model files" };
-    let download_zh = if is_dataset { "下载数据集文件" } else { "下载模型文件" };
-    let download_en = if is_dataset { "Download dataset files" } else { "Download model files" };
-    let use_zh = if is_dataset { "使用此数据集" } else { "使用此模型" };
-    let use_en = if is_dataset { "Use this dataset" } else { "Use this model" };
-    let intro_zh = if is_dataset { "数据集介绍" } else { "模型介绍" };
-    let intro_en = if is_dataset { "Dataset Intro" } else { "Model Intro" };
-    let files_zh = if is_dataset { "数据集文件" } else { "模型文件" };
-    let settings_zh = if is_dataset { "数据集设置" } else { "模型设置" };
+    let upload_zh = if is_dataset {
+        "上传数据集文件"
+    } else {
+        "上传模型文件"
+    };
+    let upload_en = if is_dataset {
+        "Upload dataset files"
+    } else {
+        "Upload model files"
+    };
+    let download_zh = if is_dataset {
+        "下载数据集文件"
+    } else {
+        "下载模型文件"
+    };
+    let download_en = if is_dataset {
+        "Download dataset files"
+    } else {
+        "Download model files"
+    };
+    let use_zh = if is_dataset {
+        "使用此数据集"
+    } else {
+        "使用此模型"
+    };
+    let use_en = if is_dataset {
+        "Use this dataset"
+    } else {
+        "Use this model"
+    };
+    let intro_zh = if is_dataset {
+        "数据集介绍"
+    } else {
+        "模型介绍"
+    };
+    let intro_en = if is_dataset {
+        "Dataset Intro"
+    } else {
+        "Model Intro"
+    };
+    let files_zh = if is_dataset {
+        "数据集文件"
+    } else {
+        "模型文件"
+    };
+    let settings_zh = if is_dataset {
+        "数据集设置"
+    } else {
+        "模型设置"
+    };
 
     rsx! {
         UseModelDrawer {
@@ -1087,7 +1127,10 @@ mod tests {
             DetailTab::Intro.button_class(DetailTab::Intro),
             "detail-tab active"
         );
-        assert_eq!(DetailTab::Files.button_class(DetailTab::Intro), "detail-tab");
+        assert_eq!(
+            DetailTab::Files.button_class(DetailTab::Intro),
+            "detail-tab"
+        );
         assert_eq!(
             DetailTab::Files.button_class(DetailTab::Files),
             "detail-tab active"
@@ -1262,7 +1305,10 @@ mod tests {
     #[test]
     fn encode_file_path_keeps_slashes_and_encodes_specials() {
         assert_eq!(encode_file_path("config.json"), "config.json");
-        assert_eq!(encode_file_path("sub/dir/model.safetensors"), "sub/dir/model.safetensors");
+        assert_eq!(
+            encode_file_path("sub/dir/model.safetensors"),
+            "sub/dir/model.safetensors"
+        );
         assert_eq!(
             encode_file_path("sub dir/权重 文件.bin"),
             "sub%20dir/%E6%9D%83%E9%87%8D%20%E6%96%87%E4%BB%B6.bin"
@@ -1323,13 +1369,34 @@ mod tests {
         let ts = "2024-01-01T00:00:00.000Z";
         assert_eq!(humanize_relative_time(ts, base + 10, Lang::Zh), "刚刚");
         assert_eq!(humanize_relative_time(ts, base + 10, Lang::En), "just now");
-        assert_eq!(humanize_relative_time(ts, base + 5 * 60, Lang::Zh), "5 分钟前");
-        assert_eq!(humanize_relative_time(ts, base + 60, Lang::En), "1 minute ago");
-        assert_eq!(humanize_relative_time(ts, base + 3 * 3600, Lang::Zh), "3 小时前");
-        assert_eq!(humanize_relative_time(ts, base + 2 * 86400, Lang::En), "2 days ago");
-        assert_eq!(humanize_relative_time(ts, base + 65 * 86400, Lang::Zh), "2 个月前");
-        assert_eq!(humanize_relative_time(ts, base + 30 * 86400, Lang::En), "1 month ago");
-        assert_eq!(humanize_relative_time(ts, base + 800 * 86400, Lang::Zh), "2 年前");
+        assert_eq!(
+            humanize_relative_time(ts, base + 5 * 60, Lang::Zh),
+            "5 分钟前"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 60, Lang::En),
+            "1 minute ago"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 3 * 3600, Lang::Zh),
+            "3 小时前"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 2 * 86400, Lang::En),
+            "2 days ago"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 65 * 86400, Lang::Zh),
+            "2 个月前"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 30 * 86400, Lang::En),
+            "1 month ago"
+        );
+        assert_eq!(
+            humanize_relative_time(ts, base + 800 * 86400, Lang::Zh),
+            "2 年前"
+        );
         assert_eq!(humanize_relative_time("garbage", base, Lang::Zh), "garbage");
     }
 
@@ -1362,7 +1429,9 @@ mod tests {
                 "base/model",
             ]
         );
-        assert!(collect_tag_badges(&ModelCardMeta::default(), &ModelInspectMeta::default()).is_empty());
+        assert!(
+            collect_tag_badges(&ModelCardMeta::default(), &ModelInspectMeta::default()).is_empty()
+        );
     }
 
     #[test]

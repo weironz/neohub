@@ -1,8 +1,8 @@
+use crate::ratelimit::RateLimiter;
 use bytes::BytesMut;
 use futures::StreamExt;
 use http::StatusCode;
 use neohub_hf_api::HfAppState;
-use crate::ratelimit::RateLimiter;
 use neohub_storage::{BoxChunkFuture, ChunkFetcher};
 use neohub_types::{NeoHubError, RepoKind, Result, Upstream, UpstreamHealth, UpstreamProbeResult};
 use std::collections::HashMap;

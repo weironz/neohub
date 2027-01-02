@@ -1,6 +1,6 @@
 use super::i18n::{t, use_lang};
-use super::{timer_sleep, AuthState};
 use super::ApiClientExt;
+use super::{timer_sleep, AuthState};
 use crate::rpc::{
     create_my_token, my_recent_events, my_tokens, revoke_my_token, CreateMyTokenInput,
 };

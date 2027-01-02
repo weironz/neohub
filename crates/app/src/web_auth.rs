@@ -10,12 +10,11 @@ use neohub_types::User;
 use serde_json::json;
 use uuid::Uuid;
 
-pub use neohub_hf_api::session::{SessionIdentity, SESSION_COOKIE_NAME};
 use neohub_hf_api::session::{
-    clear_session_cookie as hf_clear_session_cookie,
-    sign_session_cookie as hf_sign_session_cookie,
+    clear_session_cookie as hf_clear_session_cookie, sign_session_cookie as hf_sign_session_cookie,
     verify_session_from_headers as hf_verify_session_from_headers,
 };
+pub use neohub_hf_api::session::{SessionIdentity, SESSION_COOKIE_NAME};
 
 pub fn sign_session_cookie(
     state: &HfAppState,
@@ -468,13 +467,13 @@ pub async fn delete_managed_user(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use neohub_hf_api::session::sign_session_token_with_exp as sign_token_with_exp;
     use axum::body::Body;
     use axum::routing::get;
     use axum::Router;
+    use chrono::Utc;
     use neohub_db::{AccessTracker, Database};
     use neohub_hf_api::auth::hash_password;
+    use neohub_hf_api::session::sign_session_token_with_exp as sign_token_with_exp;
     use neohub_storage::CasStore;
     use neohub_types::NeoHubConfig;
     use std::sync::Arc;

@@ -337,7 +337,10 @@ mod tests {
     #[test]
     fn where_clause_placeholders_align_with_binds() {
         let (sql, binds) = build_audit_where(None, Some("acme"), true);
-        assert_eq!(sql, " WHERE (project_name LIKE $1 ESCAPE '\\' OR repo_name LIKE $1 ESCAPE '\\')");
+        assert_eq!(
+            sql,
+            " WHERE (project_name LIKE $1 ESCAPE '\\' OR repo_name LIKE $1 ESCAPE '\\')"
+        );
         assert_eq!(binds.len(), 1);
         let (sql, binds) = build_audit_where(Some("repo."), Some("acme"), false);
         assert!(sql.contains("action LIKE ?1"));
@@ -365,7 +368,11 @@ mod tests {
                 .unwrap();
         }
         for i in 0..12 {
-            let action = if i % 2 == 0 { "repo.pull" } else { "repo.download" };
+            let action = if i % 2 == 0 {
+                "repo.pull"
+            } else {
+                "repo.download"
+            };
             let project = if i % 3 == 0 { "team-a" } else { "team-b" };
             db.audit()
                 .record(evt(action, project, &format!("model-{i}")))
@@ -402,10 +409,17 @@ mod tests {
         let dot = store.list(Some("repo.pull"), None, 100).await.unwrap();
         assert_eq!(dot.len(), 6);
         assert!(dot.iter().all(|e| e.action == "repo.pull"));
-        assert!(store.list(Some("repo%"), None, 100).await.unwrap().is_empty());
+        assert!(store
+            .list(Some("repo%"), None, 100)
+            .await
+            .unwrap()
+            .is_empty());
 
         // 4. Project filter matches project_name or repo_name prefix.
-        let team_a = store.list(Some("repo."), Some("team-a"), 500).await.unwrap();
+        let team_a = store
+            .list(Some("repo."), Some("team-a"), 500)
+            .await
+            .unwrap();
         assert_eq!(team_a.len(), 4);
         let model_11 = store.list(None, Some("model-11"), 500).await.unwrap();
         assert_eq!(model_11.len(), 1);

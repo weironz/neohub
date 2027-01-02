@@ -245,15 +245,15 @@ pub(crate) fn validate_policy_body(
     if pt_raw.is_empty() {
         return Err("policy_type is required".to_string());
     }
-    let policy_type = SyncPolicyType::from_str(pt_raw)
-        .map_err(|e| format!("invalid policy_type: {e}"))?;
+    let policy_type =
+        SyncPolicyType::from_str(pt_raw).map_err(|e| format!("invalid policy_type: {e}"))?;
 
     let tt_raw = body.trigger_type.trim();
     if tt_raw.is_empty() {
         return Err("trigger_type is required".to_string());
     }
-    let trigger_type = SyncTriggerType::from_str(tt_raw)
-        .map_err(|e| format!("invalid trigger_type: {e}"))?;
+    let trigger_type =
+        SyncTriggerType::from_str(tt_raw).map_err(|e| format!("invalid trigger_type: {e}"))?;
 
     let cron_expr = match trigger_type {
         SyncTriggerType::Scheduled => {
@@ -267,8 +267,7 @@ pub(crate) fn validate_policy_body(
         SyncTriggerType::Manual => None,
     };
 
-    let resource_types =
-        normalize_resource_types(body.resource_types.as_deref().unwrap_or(&[]));
+    let resource_types = normalize_resource_types(body.resource_types.as_deref().unwrap_or(&[]));
     if resource_types.is_empty() {
         return Err("resource_types must include at least one of model/dataset".to_string());
     }
@@ -284,21 +283,17 @@ pub(crate) fn validate_policy_body(
 
     let (source_registry_id, target_project_name, target_registry_id) = match policy_type {
         SyncPolicyType::Pull => {
-            let src = src.ok_or_else(|| {
-                "source_registry_id is required for pull policies".to_string()
-            })?;
-            let tpn = target_project_name.ok_or_else(|| {
-                "target_project_name is required for pull policies".to_string()
-            })?;
+            let src =
+                src.ok_or_else(|| "source_registry_id is required for pull policies".to_string())?;
+            let tpn = target_project_name
+                .ok_or_else(|| "target_project_name is required for pull policies".to_string())?;
             (Some(src), Some(tpn), None)
         }
         SyncPolicyType::Push => {
-            let tgt = tgt.ok_or_else(|| {
-                "target_registry_id is required for push policies".to_string()
-            })?;
-            let tpn = target_project_name.ok_or_else(|| {
-                "target_project_name is required for push policies".to_string()
-            })?;
+            let tgt =
+                tgt.ok_or_else(|| "target_registry_id is required for push policies".to_string())?;
+            let tpn = target_project_name
+                .ok_or_else(|| "target_project_name is required for push policies".to_string())?;
             (None, Some(tpn), Some(tgt))
         }
     };
@@ -556,7 +551,10 @@ pub(crate) fn parse_exact_resource(resource_name: &str) -> Option<(&str, &str)> 
 /// `None` (or empty / `*`) matches everything; otherwise the glob is tested
 /// against both `{project_name}/{repo_name}` and the bare `{repo_name}`.
 pub(crate) fn resource_matches(pattern: Option<&str>, project: &str, repo: &str) -> bool {
-    let Some(p) = pattern.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
+    let Some(p) = pattern
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*")
+    else {
         return true;
     };
     let full = format!("{project}/{repo}");
@@ -698,7 +696,8 @@ pub(crate) async fn execute_policy(
                     policy.bandwidth_kbps,
                     policy.is_overwrite,
                 );
-                let job_id = enqueue_replicate(state, JobType::ReplicatePull, None, &payload).await?;
+                let job_id =
+                    enqueue_replicate(state, JobType::ReplicatePull, None, &payload).await?;
                 jobs.push(job_id);
                 notes.push(format!(
                     "Enqueued replicate_pull job for {ns}/{repo} -> {target_project}/{repo} ({}) from registry '{}'.",
@@ -890,7 +889,11 @@ pub(crate) async fn scheduler_tick(state: &HfAppState) -> Result<usize, NeoHubEr
         executed += 1;
         match execute_policy(state, &policy).await {
             Ok((jobs, message)) => {
-                let status = if jobs.is_empty() { "skipped" } else { "succeeded" };
+                let status = if jobs.is_empty() {
+                    "skipped"
+                } else {
+                    "succeeded"
+                };
                 let summary = format!("scheduled: {message}");
                 if let Err(e) = state
                     .db
@@ -939,9 +942,7 @@ fn bad_request(msg: impl Into<String>) -> Response {
 }
 
 fn not_found(id: Uuid) -> Response {
-    hf_error_response(NeoHubError::NotFound(format!(
-        "sync policy {id} not found"
-    )))
+    hf_error_response(NeoHubError::NotFound(format!("sync policy {id} not found")))
 }
 
 fn parse_path_id(raw: &str) -> Result<Uuid, Response> {
@@ -1048,11 +1049,7 @@ async fn handle_create(
         Err(e) => return hf_error_response(e),
     };
     let names = load_registry_names(&state).await.unwrap_or_default();
-    (
-        StatusCode::CREATED,
-        Json(policy_to_dto(&created, &names)),
-    )
-        .into_response()
+    (StatusCode::CREATED, Json(policy_to_dto(&created, &names))).into_response()
 }
 
 async fn handle_update(
@@ -1133,7 +1130,12 @@ async fn handle_switch(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match state.db.sync_policies().set_disabled(id, body.is_disabled).await {
+    match state
+        .db
+        .sync_policies()
+        .set_disabled(id, body.is_disabled)
+        .await
+    {
         Ok(Some(updated)) => {
             let names = load_registry_names(&state).await.unwrap_or_default();
             Json(policy_to_dto(&updated, &names)).into_response()
@@ -1163,7 +1165,11 @@ async fn handle_run(
 
     match execute_policy(&state, &policy).await {
         Ok((jobs, message)) => {
-            let status = if jobs.is_empty() { "skipped" } else { "succeeded" };
+            let status = if jobs.is_empty() {
+                "skipped"
+            } else {
+                "succeeded"
+            };
             if let Err(e) = state
                 .db
                 .sync_policies()
@@ -1408,7 +1414,10 @@ mod tests {
 
     #[test]
     fn exact_resource_parsing() {
-        assert_eq!(parse_exact_resource("deepseek-ai/demo-r1"), Some(("deepseek-ai", "demo-r1")));
+        assert_eq!(
+            parse_exact_resource("deepseek-ai/demo-r1"),
+            Some(("deepseek-ai", "demo-r1"))
+        );
         assert_eq!(parse_exact_resource("deepseek-ai/*"), None);
         assert_eq!(parse_exact_resource("deepseek-ai/demo-?"), None);
         assert_eq!(parse_exact_resource("bare-name"), None);
@@ -1430,8 +1439,16 @@ mod tests {
         assert!(resource_matches(Some("demo*"), "team-a", "demo-r1"));
         assert!(resource_matches(Some("*-r1"), "team-a", "demo-r1"));
         // exact ns/name
-        assert!(resource_matches(Some("team-a/demo-r1"), "team-a", "demo-r1"));
-        assert!(!resource_matches(Some("team-a/demo-r1"), "team-a", "demo-r2"));
+        assert!(resource_matches(
+            Some("team-a/demo-r1"),
+            "team-a",
+            "demo-r1"
+        ));
+        assert!(!resource_matches(
+            Some("team-a/demo-r1"),
+            "team-a",
+            "demo-r2"
+        ));
     }
 
     // ---------- body validation ----------
@@ -1558,16 +1575,31 @@ mod tests {
 
         let mut v = valid_pull_json();
         v["bandwidth_kbps"] = serde_json::json!(-1);
-        assert_eq!(validate_policy_body(&body_from(v), None).unwrap().bandwidth_kbps, -1);
+        assert_eq!(
+            validate_policy_body(&body_from(v), None)
+                .unwrap()
+                .bandwidth_kbps,
+            -1
+        );
 
         let mut v = valid_pull_json();
         v["bandwidth_kbps"] = serde_json::json!(1024);
-        assert_eq!(validate_policy_body(&body_from(v), None).unwrap().bandwidth_kbps, 1024);
+        assert_eq!(
+            validate_policy_body(&body_from(v), None)
+                .unwrap()
+                .bandwidth_kbps,
+            1024
+        );
 
         // bandwidth missing -> -1
         let mut v = valid_pull_json();
         v.as_object_mut().unwrap().remove("bandwidth_kbps");
-        assert_eq!(validate_policy_body(&body_from(v), None).unwrap().bandwidth_kbps, -1);
+        assert_eq!(
+            validate_policy_body(&body_from(v), None)
+                .unwrap()
+                .bandwidth_kbps,
+            -1
+        );
 
         // scheduled requires valid cron
         let mut v = valid_pull_json();
@@ -1824,8 +1856,7 @@ mod tests {
 
         // Registry must exist
         let mut bad = valid_pull_json();
-        bad["source_registry_id"] =
-            serde_json::json!("0190f0f0-0000-7000-8000-0000000000ff");
+        bad["source_registry_id"] = serde_json::json!("0190f0f0-0000-7000-8000-0000000000ff");
         let (status, _) = send(&state, "POST", "/api/v1/admin/sync-policies", Some(bad)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
@@ -1834,8 +1865,7 @@ mod tests {
         create_body["name"] = serde_json::json!("pull-rule");
         create_body["source_registry_id"] = serde_json::json!(registry.id.to_string());
         create_body["resource_name"] = serde_json::json!("deepseek-ai/demo-r1");
-        create_body["resource_types"] =
-            serde_json::json!(["model", "dataset", "model"]);
+        create_body["resource_types"] = serde_json::json!(["model", "dataset", "model"]);
         let (status, created) = send(
             &state,
             "POST",
@@ -1850,7 +1880,10 @@ mod tests {
         assert_eq!(created["trigger_type"], "manual");
         assert_eq!(created["source_registry_name"], "peer-a");
         assert_eq!(created["target_registry_name"], serde_json::Value::Null);
-        assert_eq!(created["resource_types"], serde_json::json!(["model", "dataset"]));
+        assert_eq!(
+            created["resource_types"],
+            serde_json::json!(["model", "dataset"])
+        );
         assert_eq!(created["is_disabled"], false);
         assert_eq!(created["last_status"], serde_json::Value::Null);
 
@@ -1907,7 +1940,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = send(&state, "GET", "/api/v1/admin/sync-policies/not-a-uuid", None).await;
+        let (status, _) = send(
+            &state,
+            "GET",
+            "/api/v1/admin/sync-policies/not-a-uuid",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         // Update to scheduled + cron, clear resource_name
@@ -2002,8 +2041,14 @@ mod tests {
         let jobs = run["jobs"].as_array().unwrap();
         assert_eq!(jobs.len(), 1);
         let msg = run["message"].as_str().unwrap();
-        assert!(msg.contains("my-project/demo-r1") || msg.contains("deepseek-ai/demo-r1"), "msg={msg}");
-        assert!(msg.contains("Bandwidth limit 2048 Kbps"), "bandwidth note: {msg}");
+        assert!(
+            msg.contains("my-project/demo-r1") || msg.contains("deepseek-ai/demo-r1"),
+            "msg={msg}"
+        );
+        assert!(
+            msg.contains("Bandwidth limit 2048 Kbps"),
+            "bandwidth note: {msg}"
+        );
         assert!(msg.contains("Overwrite disabled"), "overwrite note: {msg}");
 
         let db_jobs = state.db.sync_jobs().list(10).await.unwrap();
@@ -2090,7 +2135,12 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         // Seed local repositories
-        let project = state.db.projects().ensure_proxy_project("team-a").await.unwrap();
+        let project = state
+            .db
+            .projects()
+            .ensure_proxy_project("team-a")
+            .await
+            .unwrap();
         let ds = state
             .db
             .repos()
@@ -2170,8 +2220,14 @@ mod tests {
         assert_eq!(run["status"], "succeeded");
         let msg = run["message"].as_str().unwrap();
         assert!(msg.contains("replicate_push"), "msg={msg}");
-        assert!(msg.contains("remote-proj"), "destination org in message: {msg}");
-        assert!(!msg.contains("not supported") && !msg.contains("not enforced"), "msg={msg}");
+        assert!(
+            msg.contains("remote-proj"),
+            "destination org in message: {msg}"
+        );
+        assert!(
+            !msg.contains("not supported") && !msg.contains("not enforced"),
+            "msg={msg}"
+        );
 
         let db_jobs = state.db.sync_jobs().list(10).await.unwrap();
         assert_eq!(db_jobs.len(), 1);
@@ -2262,23 +2318,30 @@ mod tests {
             .await
             .unwrap();
 
-        let saved = state.db.sync_policies().create(&SyncPolicyInput {
-            name: "remote-pull".into(),
-            description: None,
-            policy_type: SyncPolicyType::Pull,
-            trigger_type: SyncTriggerType::Manual,
-            cron_expr: None,
-            source_registry_id: Some(reg.id),
-            target_project_name: Some("dest-proj".into()),
-            target_registry_id: None,
-            resource_name: Some("team-a/*".into()),
-            resource_types: vec!["model".into(), "dataset".into()],
-            bandwidth_kbps: 512,
-            is_overwrite: true,
-            is_disabled: false,
-        }).await.unwrap();
+        let saved = state
+            .db
+            .sync_policies()
+            .create(&SyncPolicyInput {
+                name: "remote-pull".into(),
+                description: None,
+                policy_type: SyncPolicyType::Pull,
+                trigger_type: SyncTriggerType::Manual,
+                cron_expr: None,
+                source_registry_id: Some(reg.id),
+                target_project_name: Some("dest-proj".into()),
+                target_registry_id: None,
+                resource_name: Some("team-a/*".into()),
+                resource_types: vec!["model".into(), "dataset".into()],
+                bandwidth_kbps: 512,
+                is_overwrite: true,
+                is_disabled: false,
+            })
+            .await
+            .unwrap();
 
-        let (jobs, msg) = execute_policy(&state, &saved).await.expect("execute_policy");
+        let (jobs, msg) = execute_policy(&state, &saved)
+            .await
+            .expect("execute_policy");
         assert_eq!(jobs.len(), 3, "2 models + 1 dataset from team-a: {msg}");
         assert!(msg.contains("remote catalog"), "msg={msg}");
         assert!(msg.contains("Bandwidth limit 512 Kbps"), "msg={msg}");
@@ -2300,7 +2363,11 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            vec!["team-a/d1".to_string(), "team-a/m1".to_string(), "team-a/m2".to_string()]
+            vec![
+                "team-a/d1".to_string(),
+                "team-a/m1".to_string(),
+                "team-a/m2".to_string()
+            ]
         );
     }
 }

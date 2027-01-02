@@ -92,9 +92,7 @@ pub fn sign_session_cookie(
 /// Build a `Set-Cookie` header value that clears the session cookie.
 pub fn clear_session_cookie(secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!(
-        "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}"
-    )
+    format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
 }
 
 fn extract_cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -160,17 +158,44 @@ mod tests {
         let tok = sign_token_with_key(&key, "alice", false, exp);
         assert_eq!(
             verify_token_with_key(&key, &tok, exp - 10),
-            Some(SessionIdentity { username: "alice".into(), is_admin: false })
+            Some(SessionIdentity {
+                username: "alice".into(),
+                is_admin: false
+            })
         );
-        assert_eq!(verify_token_with_key(&key, &tok, exp), None, "expired token rejected");
-        assert_eq!(verify_token_with_key(&other, &tok, exp - 10), None, "wrong key rejected");
-        assert_eq!(verify_token_with_key(&key, &format!("{tok}x"), exp - 10), None, "tampered signature rejected");
+        assert_eq!(
+            verify_token_with_key(&key, &tok, exp),
+            None,
+            "expired token rejected"
+        );
+        assert_eq!(
+            verify_token_with_key(&other, &tok, exp - 10),
+            None,
+            "wrong key rejected"
+        );
+        assert_eq!(
+            verify_token_with_key(&key, &format!("{tok}x"), exp - 10),
+            None,
+            "tampered signature rejected"
+        );
 
         // Extracted from Cookie header alongside other cookies.
         let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, axum::http::HeaderValue::from_str(&format!("foo=bar; {SESSION_COOKIE_NAME}={tok}")).unwrap());
+        headers.insert(
+            header::COOKIE,
+            axum::http::HeaderValue::from_str(&format!("foo=bar; {SESSION_COOKIE_NAME}={tok}"))
+                .unwrap(),
+        );
         let sig_key = key;
-        assert_eq!(extract_cookie_value(&headers, SESSION_COOKIE_NAME), Some(tok.as_str()));
-        assert_eq!(verify_token_with_key(&sig_key, tok.as_str(), exp - 1).unwrap().username, "alice");
+        assert_eq!(
+            extract_cookie_value(&headers, SESSION_COOKIE_NAME),
+            Some(tok.as_str())
+        );
+        assert_eq!(
+            verify_token_with_key(&sig_key, tok.as_str(), exp - 1)
+                .unwrap()
+                .username,
+            "alice"
+        );
     }
 }

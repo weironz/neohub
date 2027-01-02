@@ -784,7 +784,12 @@ mod ssh_key_tests {
         assert_eq!(list1.len(), 1);
         assert_eq!(list1[0].name, "laptop");
         assert_eq!(list1[0].public_key, "ssh-ed25519 AAAA1");
-        assert!(db.auth().list_ssh_keys_for_user(u2.id).await.unwrap().is_empty());
+        assert!(db
+            .auth()
+            .list_ssh_keys_for_user(u2.id)
+            .await
+            .unwrap()
+            .is_empty());
 
         let owner = db
             .auth()
@@ -813,7 +818,12 @@ mod ssh_key_tests {
             .delete_ssh_key_for_user(u1.id, list1[0].id)
             .await
             .unwrap());
-        assert!(db.auth().list_ssh_keys_for_user(u1.id).await.unwrap().is_empty());
+        assert!(db
+            .auth()
+            .list_ssh_keys_for_user(u1.id)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
 

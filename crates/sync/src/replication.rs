@@ -498,10 +498,7 @@ pub async fn run_replicate_push(state: &HfAppState, job: &SyncJob) -> Result<u64
                     .and_then(|v| v.as_str())
                 {
                     let stream = open_blob_stream(&state.cas, oid, None, size).await?;
-                    let body = reqwest::Body::wrap_stream(throttle_stream(
-                        stream,
-                        limiter.clone(),
-                    ));
+                    let body = reqwest::Body::wrap_stream(throttle_stream(stream, limiter.clone()));
                     let put_resp = client
                         .put(up_href)
                         .header(reqwest::header::CONTENT_LENGTH, size)

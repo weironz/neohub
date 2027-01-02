@@ -350,10 +350,7 @@ impl<'a> UpstreamStore<'a> {
                 let sql = format!(
                     "SELECT {UPSTREAM_COLUMNS} FROM upstreams ORDER BY priority DESC, name ASC"
                 );
-                let rows = sqlx::query(&sql)
-                    .fetch_all(pg)
-                    .await
-                    .map_err(db_err)?;
+                let rows = sqlx::query(&sql).fetch_all(pg).await.map_err(db_err)?;
                 rows.iter().map(map_pg_upstream).collect()
             }
             DbPool::Sqlite(sq) => {

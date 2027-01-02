@@ -46,9 +46,7 @@ pub enum Route {
     #[route("/-/projects")]
     Projects {},
     #[route("/-/projects/:name")]
-    ProjectDetail {
-        name: String,
-    },
+    ProjectDetail { name: String },
     #[route("/-/create-model")]
     CreateModel {},
     #[route("/-/sync-policies")]

@@ -227,9 +227,7 @@ async fn member_dto_for(
     rows.iter()
         .find(|m| m.user_id == user_id)
         .map(ProjectMemberDto::from)
-        .ok_or_else(|| {
-            NeoHubError::NotFound(format!("member '{user_id}' not found in project"))
-        })
+        .ok_or_else(|| NeoHubError::NotFound(format!("member '{user_id}' not found in project")))
 }
 
 // ── Inner handlers (return typed errors) ──
@@ -652,7 +650,11 @@ mod tests {
         }
     }
 
-    fn member_detail(username: Option<&str>, role: ProjectRole, is_robot: bool) -> ProjectMemberDetail {
+    fn member_detail(
+        username: Option<&str>,
+        role: ProjectRole,
+        is_robot: bool,
+    ) -> ProjectMemberDetail {
         ProjectMemberDetail {
             project_id: Uuid::nil(),
             user_id: Uuid::from_u128(0x1234),
@@ -677,18 +679,33 @@ mod tests {
     fn parse_role_rejects_unknown_and_empty() {
         for bad in ["", "  ", "superadmin", "write", "developer2"] {
             let err = parse_role(bad).unwrap_err();
-            assert!(matches!(err, NeoHubError::BadRequest(_)), "role '{bad}' should be 400");
+            assert!(
+                matches!(err, NeoHubError::BadRequest(_)),
+                "role '{bad}' should be 400"
+            );
         }
     }
 
     #[test]
     fn parse_visibility_accepts_public_private_and_rejects_others() {
-        assert_eq!(parse_visibility("public").unwrap(), ProjectVisibility::Public);
-        assert_eq!(parse_visibility(" Private ").unwrap(), ProjectVisibility::Private);
-        assert_eq!(parse_visibility("PUBLIC").unwrap(), ProjectVisibility::Public);
+        assert_eq!(
+            parse_visibility("public").unwrap(),
+            ProjectVisibility::Public
+        );
+        assert_eq!(
+            parse_visibility(" Private ").unwrap(),
+            ProjectVisibility::Private
+        );
+        assert_eq!(
+            parse_visibility("PUBLIC").unwrap(),
+            ProjectVisibility::Public
+        );
         for bad in ["", "internal", "hidden"] {
             assert!(
-                matches!(parse_visibility(bad).unwrap_err(), NeoHubError::BadRequest(_)),
+                matches!(
+                    parse_visibility(bad).unwrap_err(),
+                    NeoHubError::BadRequest(_)
+                ),
                 "visibility '{bad}' should be 400"
             );
         }
@@ -867,7 +884,14 @@ mod tests {
     #[tokio::test]
     async fn project_endpoints_require_admin_auth() {
         let (state, _tmp) = test_state().await;
-        let (status, _) = send(&state, "GET", "/api/v1/admin/projects/team-alpha", None, false).await;
+        let (status, _) = send(
+            &state,
+            "GET",
+            "/api/v1/admin/projects/team-alpha",
+            None,
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = send(
             &state,
